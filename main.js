@@ -1085,7 +1085,7 @@ function bip() {
 // dj = disjuntor que precisa estar ABERTO para manobrar a chave (manobra sem carga); terra = nó aterrado pela LT.
 const VAOS = [
   { id: 'LT', setor: 'AT', nome: 'Bay de LT 69 kV' },
-  { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-1 (reserva)' },
+  { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-1' },
   { id: 'AT1', setor: 'AT', nome: 'Módulo AT TR-2' },
   { id: 'MT2', setor: 'MT', nome: `Saída ${KV_MT} TR-1` },
   { id: 'MT1', setor: 'MT', nome: `Saída ${KV_MT} TR-2` },
@@ -1124,7 +1124,7 @@ const ELEMENTOS = [
   ['CHMT-GTR1-L', 'SC', 'G1B', 'BP1', 'MT1', { dj: 'DG-02', desc: 'Seccionadora lado barra P (29-xx)' }],
   ['CHT-GTR1', 'BY', 'TR01X', 'BT1', 'MT1', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
   ['CHMT-GTR2-R', 'SC', 'TR02X', 'G2A', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado trafo (29-xx)' }],
-  ['DG-05', 'DJ', 'G2A', 'G2B', 'MT2', { aberta: true, desc: 'Disjuntor geral TR-1 (52-xx, ABB) – reserva' }],
+  ['DG-05', 'DJ', 'G2A', 'G2B', 'MT2', { aberta: true, desc: 'Disjuntor geral TR-1 (52-xx, ABB)' }],
   ['CHMT-GTR2-L', 'SC', 'G2B', 'BP2', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado barra P (29-xx)' }],
   ['CHT-GTR2', 'BY', 'TR02X', 'BT2', 'MT2', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
   ['CHMT-GT2-R', 'SC', 'BP1', 'GT2A', 'TF1', { dj: 'DG-01', desc: 'Seccionadora lado barra P' }],
@@ -1146,7 +1146,7 @@ for (const [n, cla] of [['03', 'CLA14'], ['04', 'CLA13'], ['05', 'CLA12'], ['06'
   ELEMENTOS.push([`RL-${n}`, 'DJ', 'BP2', `RL${n}`, `RL${n}`, { desc: `Disjuntor ${cla} (ABB) – chaves no projeto antigo` }]);
 const TRAFOS = [
   { id: 'TR-2', h: 'TR01H', x: 'TR01X', re: /^TR-01\./ },        // unifilar: TR-2 = TR-01 do modelo (norte)
-  { id: 'TR-1', h: 'TR02H', x: 'TR02X', re: /^TR-03\./ },        // unifilar CLA-EL-086: TR-1 = TR-03 do modelo (sul, reserva)
+  { id: 'TR-1', h: 'TR02H', x: 'TR02X', re: /^TR-03\./ },        // unifilar CLA-EL-086: TR-1 = TR-03 do modelo (sul)
 ];
 const NOMES_NOS = {
   LINHA: 'LT 69 kV – entrada da linha', BL_A: 'Bay LT – trecho SL-02 / DJ-02', BL_B: 'Bay LT – trecho DJ-02 / SC-04',
