@@ -1085,10 +1085,10 @@ function bip() {
 // dj = disjuntor que precisa estar ABERTO para manobrar a chave (manobra sem carga); terra = nó aterrado pela LT.
 const VAOS = [
   { id: 'LT', setor: 'AT', nome: 'Bay de LT 69 kV' },
-  { id: 'AT1', setor: 'AT', nome: 'Módulo AT TR-01' },
-  { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-02 (reserva)' },
-  { id: 'MT1', setor: 'MT', nome: `Saída ${KV_MT} TR-01` },
-  { id: 'MT2', setor: 'MT', nome: `Saída ${KV_MT} TR-02` },
+  { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-1 (reserva)' },
+  { id: 'AT1', setor: 'AT', nome: 'Módulo AT TR-2' },
+  { id: 'MT2', setor: 'MT', nome: `Saída ${KV_MT} TR-1` },
+  { id: 'MT1', setor: 'MT', nome: `Saída ${KV_MT} TR-2` },
   { id: 'TF1', setor: 'MT', nome: 'Bay de Transferência – seção 1 (GT2)' },
   { id: 'TF2', setor: 'MT', nome: 'Bay de Transferência – seção 2 (TRANSF)' },
   { id: 'IB', setor: 'MT', nome: 'Interbarras IB_P2-P1' },
@@ -1108,23 +1108,23 @@ const ELEMENTOS = [
   ['DJ-02', 'DJ', 'BL_A', 'BL_B', 'LT', { desc: 'Disjuntor 69 kV Siemens 3AP1FG' }],
   ['SC-04', 'SC', 'BL_B', 'B69', 'LT', { dj: 'DJ-02', desc: 'Seccionadora de barra' }],
   ['SC-05', 'BY', 'LINHA', 'B69', 'LT', { aberta: true, desc: 'Seccionadora de by-pass' }],
-  // ---- Módulo AT TR-01 (confirmado)
+  // ---- Módulo AT TR-2 (confirmado)
   ['SC-01', 'SC', 'B69', 'T1_B', 'AT1', { dj: 'DJ-01', desc: 'Seccionadora de barra' }],
   ['DJ-01', 'DJ', 'T1_B', 'T1_A', 'AT1', { desc: 'Disjuntor 69 kV Siemens 3AP1FG' }],
   ['SL-01', 'SL', 'T1_A', 'TR01H', 'AT1', { dj: 'DJ-01', terra: 'T1_A', desc: 'Seccionadora do trafo c/ lâmina de terra' }],
   ['SC-02', 'BY', 'B69', 'TR01H', 'AT1', { aberta: true, desc: 'Seccionadora de by-pass' }],
-  // ---- Módulo AT TR-02 (sem DJ 69 kV no modelo: abre-se a saída 23,1 kV antes)
-  ['SC-03', 'SC', 'B69', 'TR02H', 'AT2', { dj: 'DG-05', desc: 'Seccionadora do TR-02 (manobra com o trafo em vazio)' }],
+  // ---- Módulo AT TR-1 (sem DJ 69 kV no modelo: abre-se a saída 23,1 kV antes)
+  ['SC-03', 'SC', 'B69', 'TR02H', 'AT2', { dj: 'DG-05', desc: 'Seccionadora do TR-1 (manobra com o trafo em vazio)' }],
   // ---- MT 23,1 kV – conforme o unifilar de operação CLA-EL-086 (barra principal P + transferência T, em 2 seções)
-  //   Seção 1 (norte, barras novas do modelo): TR-01 (GTR1), AL21–AL24, TSA, transferência GT2.
-  //   Seção 2 (sul, módulos do projeto antigo): TR-02 (GTR2), CLA14/13/12/11, BC1, transferência DG-04.
+  //   Seção 1 (norte, barras novas do modelo): TR-2 (GTR1), AL21–AL24, TSA, transferência GT2.
+  //   Seção 2 (sul, módulos do projeto antigo): TR-1 (GTR2), CLA14/13/12/11, BC1, transferência DG-04.
   //   Interbarras IB (24-3) liga P1–P2; a CHT-IB faz o papel da 29-102 (seccionamento da barra T).
   ['CHMT-GTR1-R', 'SC', 'TR01X', 'G1A', 'MT1', { dj: 'DG-02', desc: 'Seccionadora lado trafo (29-xx)' }],
-  ['DG-02', 'DJ', 'G1A', 'G1B', 'MT1', { desc: 'Disjuntor geral TR-01 (52-xx, ABB)' }],
+  ['DG-02', 'DJ', 'G1A', 'G1B', 'MT1', { desc: 'Disjuntor geral TR-2 (52-xx, ABB)' }],
   ['CHMT-GTR1-L', 'SC', 'G1B', 'BP1', 'MT1', { dj: 'DG-02', desc: 'Seccionadora lado barra P (29-xx)' }],
   ['CHT-GTR1', 'BY', 'TR01X', 'BT1', 'MT1', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
   ['CHMT-GTR2-R', 'SC', 'TR02X', 'G2A', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado trafo (29-xx)' }],
-  ['DG-05', 'DJ', 'G2A', 'G2B', 'MT2', { aberta: true, desc: 'Disjuntor geral TR-02 (52-xx, ABB) – reserva' }],
+  ['DG-05', 'DJ', 'G2A', 'G2B', 'MT2', { aberta: true, desc: 'Disjuntor geral TR-1 (52-xx, ABB) – reserva' }],
   ['CHMT-GTR2-L', 'SC', 'G2B', 'BP2', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado barra P (29-xx)' }],
   ['CHT-GTR2', 'BY', 'TR02X', 'BT2', 'MT2', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
   ['CHMT-GT2-R', 'SC', 'BP1', 'GT2A', 'TF1', { dj: 'DG-01', desc: 'Seccionadora lado barra P' }],
@@ -1145,13 +1145,13 @@ for (const [al, dj] of [['AL21', 'RL-02'], ['AL22', 'RL-01'], ['AL23', 'AF-02'],
 for (const [n, cla] of [['03', 'CLA14'], ['04', 'CLA13'], ['05', 'CLA12'], ['06', 'CLA11'], ['07', 'BC1']])
   ELEMENTOS.push([`RL-${n}`, 'DJ', 'BP2', `RL${n}`, `RL${n}`, { desc: `Disjuntor ${cla} (ABB) – chaves no projeto antigo` }]);
 const TRAFOS = [
-  { id: 'TR-01', h: 'TR01H', x: 'TR01X', re: /^TR-01\./ },
-  { id: 'TR-02', h: 'TR02H', x: 'TR02X', re: /^TR-03\./ },        // no modelo Revit é o TR-03 (reserva)
+  { id: 'TR-2', h: 'TR01H', x: 'TR01X', re: /^TR-01\./ },        // unifilar: TR-2 = TR-01 do modelo (norte)
+  { id: 'TR-1', h: 'TR02H', x: 'TR02X', re: /^TR-03\./ },        // unifilar CLA-EL-086: TR-1 = TR-03 do modelo (sul, reserva)
 ];
 const NOMES_NOS = {
   LINHA: 'LT 69 kV – entrada da linha', BL_A: 'Bay LT – trecho SL-02 / DJ-02', BL_B: 'Bay LT – trecho DJ-02 / SC-04',
-  B69: 'Barramento 69 kV de operação', T1_B: 'Módulo TR-01 – trecho SC-01 / DJ-01', T1_A: 'Módulo TR-01 – trecho DJ-01 / SL-01',
-  TR01H: 'TR-01 – lado 69 kV', TR02H: 'TR-02 – lado 69 kV', TR01X: `TR-01 – lado ${KV_MT}`, TR02X: `TR-02 – lado ${KV_MT}`,
+  B69: 'Barramento 69 kV de operação', T1_B: 'Módulo TR-2 – trecho SC-01 / DJ-01', T1_A: 'Módulo TR-2 – trecho DJ-01 / SL-01',
+  TR01H: 'TR-2 – lado 69 kV', TR02H: 'TR-1 – lado 69 kV', TR01X: `TR-2 – lado ${KV_MT}`, TR02X: `TR-1 – lado ${KV_MT}`,
   G1A: 'GTR1 – trecho chave / DG-02', G1B: 'GTR1 – trecho DG-02 / chave',
   GT2A: 'GT2 – trecho chave / DG-01', GT2B: 'GT2 – trecho DG-01 / chave', G2A: 'GTR2 – trecho chave / DG-05', G2B: 'GTR2 – trecho DG-05 / chave',
   BP1: `Barra P1 ${KV_MT} (seção 1 – norte)`, BP2: `Barra P2 ${KV_MT} (seção 2 – sul)`,
@@ -1612,7 +1612,7 @@ function renderPainel() {
   if (alims.length) h += `<label class="alim">Alimentadores ${KV_MT}<select id="selAlim"><option value="">– escolher –</option>${alims.map((x) => `<option value="${x.id}" ${x.id === vaoSel ? 'selected' : ''}>${x.nome.replace('Alimentador ', '')}</option>`).join('')}</select></label>`;
   h += '</div>';
   h += `<div class="vaoAtual"><h4>${v.nome}</h4><div class="acoes">`;
-  h += djs.length ? `<button data-acao="dj" class="${djAberto ? 'verde' : 'verm'}">Disjuntor: ${djAberto ? 'Fechar' : 'Abrir'}</button>` : '<span class="nota">Sem disjuntor 69 kV: abra o DG-05 (saída 23,1 kV do TR-02) antes de manobrar a SC-03.</span>';
+  h += djs.length ? `<button data-acao="dj" class="${djAberto ? 'verde' : 'verm'}">Disjuntor: ${djAberto ? 'Fechar' : 'Abrir'}</button>` : '<span class="nota">Sem disjuntor 69 kV: abra o DG-05 (saída 23,1 kV do TR-1) antes de manobrar a SC-03.</span>';
   if (chs.length) h += `<button data-acao="ch" class="${chAbertas ? 'verde' : 'verm'}">Chaves: ${chAbertas ? 'Fechar' : 'Abrir'}</button>`;
   h += '</div>';
   if (vaoSel === 'LT') h += `<div class="linha">LT 69 kV (outra ponta): <b class="${linhaRemota ? 'en' : 'de'}">${linhaRemota ? 'ENERGIZADA' : 'DESLIGADA'}</b><button data-acao="linha">${linhaRemota ? 'Desligar na outra ponta' : 'Religar na outra ponta'}</button></div>`;
