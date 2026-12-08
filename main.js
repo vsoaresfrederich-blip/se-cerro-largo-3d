@@ -11,6 +11,7 @@ import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -51,7 +52,8 @@ async function acharBase() {
 // ---------------------------------------------------------------- cena
 const app = $('app');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+let PR_MAX = 1.25;   // limite de resolução (desempenho)
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, PR_MAX));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -77,7 +79,7 @@ scene.add(hemi);
 const sol = new THREE.DirectionalLight(0xfff1dc, 2.6);
 sol.position.set(80, 120, 40);
 sol.castShadow = true;
-sol.shadow.mapSize.set(4096, 4096);
+sol.shadow.mapSize.set(2048, 2048);
 sol.shadow.bias = -0.0004;
 sol.shadow.normalBias = 0.02;
 scene.add(sol, sol.target);
@@ -180,7 +182,7 @@ function materialPBR(origem) {
   } else if (tipo === 'vidro') {
     m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.4 });
   } else if (tipo === 'porcelana') {
-    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.25, clearcoat: 0.8, clearcoatRoughness: 0.15 });
+    m = new THREE.MeshStandardMaterial({ name: nome, color: cor, roughness: 0.22, metalness: 0.0 });   // (antes Physical/clearcoat: mais pesado)
   } else {
     m = new THREE.MeshStandardMaterial({ name: nome, color: cor, roughness: tipo === 'pvc' ? 0.55 : 0.6, metalness: 0.05 });
   }
@@ -233,6 +235,7 @@ function carregaComProgresso(fn) {
 function montaModelo(raiz) {
   if (typeof luzesNoite !== 'undefined' && luzesNoite) { luzesNoite.parent?.remove(luzesNoite); luzesNoite = null; if (noite) { noite = false; } }
   if (modelo) { scene.remove(modelo); modelo.traverse((o) => { if (o.isMesh) { o.geometry.disposeBoundsTree?.(); o.geometry.dispose(); } }); }
+  chaves = []; chavesAbertas = false; mesclados = new Map();
   modelo = raiz; objetos = []; pecas = []; chao = []; fontesHum = [];
   scene.add(modelo);
   modelo.updateMatrixWorld(true);
@@ -249,6 +252,7 @@ function montaModelo(raiz) {
     o.castShadow = true; o.receiveShadow = true;
     if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
     const mats = Array.isArray(o.material) ? o.material : [o.material];
+    o.userData.matNome = mats[0]?.name || '';
     const novos = mats.map((m) => {
       const k = (m?.name || '') + '|' + (m?.color?.getHexString?.() || '') + '|' + (m?.opacity ?? 1);
       if (!cache.has(k)) cache.set(k, materialPBR(m));
@@ -277,10 +281,13 @@ function montaModelo(raiz) {
   sol.target.position.copy(centro);
   orbit.target.copy(centro); orbit.maxDistance = raio * 8;
   if (!vistaInicialFeita) { vista('geral'); vistaInicialFeita = true; }
+  preparaChaves();
   criaGrama(caixa);
+  mesclaEstaticos();
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
+  iniciaMedicaoFps();
 }
 let vistaInicialFeita = false;
 
@@ -348,12 +355,12 @@ function criaGrama(caixa) {
       diffuseColor.rgb *= mix(0.45, 1.15, vUv.y);`);
   };
   mat.defines = { USE_UV: '' };
-  const N = 90000;
+  const N = 40000;
   grama = new THREE.InstancedMesh(lam, mat, N);
   grama.name = 'Grama 3D';
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pos = new THREE.Vector3(), cor = new THREE.Color();
   const ext = caixa.clone().expandByScalar(1.5), anel = 45;
-  const ray = new THREE.Raycaster(); ray.firstHitOnly = true;
+  const ray = new THREE.Raycaster(); ray.firstHitOnly = true; ray.layers.enableAll();
   const sup = chao.filter((o) => ['grama', 'solo'].includes(o.material?.userData?.tipo));
   let i = 0, tent = 0, raios = 0;
   const RAIOS_MAX = 15000;   // limite de raycasts (só contra as superfícies de grama/solo)
@@ -411,7 +418,7 @@ function atualizaUIModo() {
 walk.addEventListener('unlock', () => { if (modo === 'caminhada') { modo = 'orbita'; orbit.enabled = true; orbit.target.copy(pontoFrente(20)); atualizaUIModo(); } });
 addEventListener('keydown', (e) => { teclas[e.code] = true; });
 addEventListener('keyup', (e) => { teclas[e.code] = false; });
-const rayChao = new THREE.Raycaster(); rayChao.firstHitOnly = true;
+const rayChao = new THREE.Raycaster(); rayChao.firstHitOnly = true; rayChao.layers.enableAll();
 function pontoNoChao(x, z, deY = null) {
   rayChao.set(new THREE.Vector3(x, deY ?? 500, z), new THREE.Vector3(0, -1, 0));
   rayChao.far = deY != null ? 3 : 1000;
@@ -471,7 +478,7 @@ $('selVista').addEventListener('change', (e) => {
 });
 
 // ---------------------------------------------------------------- seleção, propriedades e medição
-const ray = new THREE.Raycaster(); ray.firstHitOnly = true;
+const ray = new THREE.Raycaster(); ray.firstHitOnly = true; ray.layers.enableAll();
 const mouse = new THREE.Vector2();
 let selecionado = null, corSel = null, medindo = false, pontosMed = [];
 const grupoMed = new THREE.Group(); scene.add(grupoMed);
@@ -492,7 +499,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 document.addEventListener('click', (e) => { if (modo === 'caminhada' && walk.isLocked) { const h = pick(e); if (medindo && h) adicionaPontoMedida(h.point); else seleciona(h ? h.object : null); } });
 
 function seleciona(o) {
-  if (selecionado) { corSel.forEach(([m, mat]) => (m.material = mat)); selecionado = null; corSel = null; }
+  if (selecionado) { corSel.forEach(([m, mat]) => { m.material = mat; if (m.userData.mesclado && !grupoSolto(m)) m.layers.set(1); }); selecionado = null; corSel = null; }
   document.querySelectorAll('#arvore .item.sel').forEach((x) => x.classList.remove('sel'));
   if (!o) { mostraProps(null); return; }
   const peca = o.userData.peca || o;
@@ -500,7 +507,9 @@ function seleciona(o) {
   peca.traverse((m) => {
     if (!m.isMesh) return;
     corSel.push([m, m.material]);
-    const realce = (x) => { const c = x.clone(); c.emissive = new THREE.Color(0x2f9bff); c.emissiveIntensity = 0.55; return c; };
+    const realce = (x) => { const c = x.clone(); c.emissive = new THREE.Color(0x2f9bff); c.emissiveIntensity = 0.55;
+      c.polygonOffset = true; c.polygonOffsetFactor = -2; c.polygonOffsetUnits = -2; return c; };
+    m.layers.set(0);
     m.material = Array.isArray(m.material) ? m.material.map(realce) : realce(m.material);
   });
   document.querySelector(`#arvore .item[data-uuid="${peca.uuid}"]`)?.classList.add('sel');
@@ -558,7 +567,7 @@ function montaArvore() {
     const det = document.createElement('details');
     const sum = document.createElement('summary');
     const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = lista.some((o) => o.visible);
-    cb.addEventListener('click', (e) => { e.stopPropagation(); lista.forEach((o) => (o.visible = cb.checked)); montaArvore(); });
+    cb.addEventListener('click', (e) => { e.stopPropagation(); lista.forEach((o) => (o.visible = cb.checked)); sincronizaMescla(); montaArvore(); });
     sum.append(cb, document.createTextNode(g)); const ct = document.createElement('span'); ct.className = 'cont'; ct.textContent = lista.length; sum.append(ct);
     det.append(sum);
     det.addEventListener('toggle', () => {
@@ -566,7 +575,7 @@ function montaArvore() {
       for (const o of vis.slice(0, 600)) {
         const it = document.createElement('div'); it.className = 'item'; it.dataset.uuid = o.uuid;
         const c2 = document.createElement('input'); c2.type = 'checkbox'; c2.checked = o.visible;
-        c2.addEventListener('click', (e) => { e.stopPropagation(); o.visible = c2.checked; });
+        c2.addEventListener('click', (e) => { e.stopPropagation(); o.visible = c2.checked; sincronizaMescla(); });
         it.append(c2, document.createTextNode(o.userData.info.nome));
         it.addEventListener('click', () => { seleciona(o); const b = new THREE.Box3().setFromObject(o); const c = b.getCenter(new THREE.Vector3());
           const r = Math.max(b.getSize(new THREE.Vector3()).length(), 2); voa(c.clone().add(new THREE.Vector3(r, r * 0.7, r)), c); });
@@ -578,8 +587,8 @@ function montaArvore() {
   }
 }
 $('filtroCamadas').addEventListener('input', () => montaArvore());
-$('mostrarTudo').addEventListener('click', () => { pecas.forEach((o) => (o.visible = true)); montaArvore(); });
-$('ocultarTudo').addEventListener('click', () => { pecas.forEach((o) => (o.visible = false)); montaArvore(); });
+$('mostrarTudo').addEventListener('click', () => { pecas.forEach((o) => (o.visible = true)); sincronizaMescla(); montaArvore(); });
+$('ocultarTudo').addEventListener('click', () => { pecas.forEach((o) => (o.visible = false)); sincronizaMescla(); montaArvore(); });
 
 // ---------------------------------------------------------------- áudio espacial
 const listener = new THREE.AudioListener(); camera.add(listener);
@@ -633,45 +642,10 @@ function tocaPasso() {
   else s.setBuffer(buffers.passoProc);
   s.setVolume(0.45 + Math.random() * 0.2); s.setPlaybackRate(0.9 + Math.random() * 0.2); s.play();
 }
-// coruja (procedural, sem arquivo): padrão do jacurutu/corujão "hu – hu'HUU – hu – hu", fundamental ~330 Hz
-function corujaProcedural() {
-  const ctx = listener.context, sr = ctx.sampleRate;
-  const notas = [[0.00, 0.30, 330, 0.7], [0.48, 0.16, 345, 0.8], [0.68, 0.55, 352, 1.0], [1.50, 0.34, 325, 0.75], [2.10, 0.34, 318, 0.65]];
-  const total = 3.4, n = Math.floor(sr * total), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
-  for (const [t0, dur, f0, amp] of notas) {
-    const i0 = Math.floor(t0 * sr), m = Math.floor(dur * sr); let fase = 0;
-    for (let i = 0; i < m && i0 + i < n; i++) {
-      const t = i / sr, x = t / dur;
-      const env = Math.min(1, t / 0.05) * Math.min(1, (dur - t) / 0.12) * (0.85 + 0.15 * Math.sin(Math.PI * x));
-      const f = f0 * (1 + 0.035 * Math.sin(Math.PI * x) - 0.03 * x) * (1 + 0.004 * Math.sin(2 * Math.PI * 23 * t));
-      fase += 2 * Math.PI * f / sr;
-      const v = Math.sin(fase) + 0.22 * Math.sin(2 * fase) + 0.06 * Math.sin(3 * fase) + 0.04 * (Math.random() * 2 - 1);
-      d[i0 + i] += amp * env * v * 0.5;
-    }
-  }
-  for (const [atraso, g] of [[0.13, 0.28], [0.29, 0.14], [0.47, 0.07]]) {   // eco do campo aberto
-    const k = Math.floor(atraso * sr); for (let i = n - 1; i >= k; i--) d[i] += d[i - k] * g;
-  }
-  let y = 0; for (let i = 0; i < n; i++) { y += 0.25 * (d[i] - y); d[i] = y * 1.6; }   // passa-baixas (distância)
-  return b;
-}
-let corujaTimer = null, corujaBuf = null;
-function agendaCoruja() {
-  clearTimeout(corujaTimer);
-  if (!audioLigado || !noite) return;
-  corujaTimer = setTimeout(() => {
-    if (!audioLigado || !noite) return;
-    corujaBuf = corujaBuf || corujaProcedural();
-    const s = new THREE.Audio(listener); s.setBuffer(corujaBuf); s.setVolume(0.22 + Math.random() * 0.12);
-    s.setPlaybackRate(0.96 + Math.random() * 0.08); s.play();
-    agendaCoruja();
-  }, 6000 + Math.random() * 14000);
-}
-// sons de fundo conforme dia/noite: dia = vento; noite = só passos, zumbido dos equipamentos e coruja
+// sons de fundo conforme dia/noite: dia = vento; noite = só passos e zumbido dos equipamentos (coruja retirada a pedido)
 function atualizaAmbiente() {
   if (!vento) return;
   if (audioLigado && !noite) { if (!vento.isPlaying) vento.play(); } else if (vento.isPlaying) vento.stop();
-  if (audioLigado && noite) agendaCoruja(); else clearTimeout(corujaTimer);
 }
 $('btAudio').addEventListener('click', async () => {
   await listener.context.resume(); await preparaAudio();
@@ -710,7 +684,16 @@ async function montaLuzes() {
   const geoLente = new THREE.SphereGeometry(0.12, 12, 8);
   const ang = Math.PI / 6;                                   // meio ângulo do facho (60°)
   const sr = 2 * Math.PI * (1 - Math.cos(ang));
+  // desempenho: projetores a menos de 7 m entre si viram 1 luz (fluxo somado); lentes continuam todas acesas
+  const grupos = [];
   for (const p of dadosLuz.projetores) {
+    const g = grupos.find((q) => Math.hypot(q.p[0] - p.p[0], q.p[2] - p.p[2]) < 7 && Math.abs(q.p[1] - p.p[1]) < 2);
+    if (g) { g.lentes.push(p); g.lm += p.lm; } else grupos.push({ ...p, lentes: [p] });
+  }
+  for (const p of dadosLuz.projetores) {
+    const lente = new THREE.Mesh(geoLente, brilho); lente.position.set(p.p[0], p.p[1] + 0.05, -p.p[2]); luzesNoite.add(lente);
+  }
+  for (const p of grupos) {
     const pos = new THREE.Vector3(p.p[0], p.p[1] + 0.05, -p.p[2]);           // Revit (x,y,z) → glTF (x, z, -y)
     const dir = new THREE.Vector3(p.d[0], 0, -p.d[1]).normalize();
     const h = p.p[1];
@@ -718,10 +701,8 @@ async function montaLuzes() {
                        : pos.clone().addScaledVector(dir, 15).setY(4);
     const L = new THREE.SpotLight(p.w >= 250 ? 0xffe7c4 : 0xfff4e6, (p.lm / sr) * K_CD, 0, ang, 0.55, 2);
     L.position.copy(pos); L.target.position.copy(alvo); L.userData.cd = (p.lm / sr) * K_CD;
-    L.castShadow = h > 3;                                     // sombra só nos projetores altos (desempenho)
-    if (L.castShadow) { L.shadow.mapSize.set(1024, 1024); L.shadow.bias = -0.0005; L.shadow.camera.near = 0.3; L.shadow.camera.far = 80; }
-    const lente = new THREE.Mesh(geoLente, brilho); lente.position.copy(pos);
-    luzesNoite.add(L, L.target, lente);
+    L.castShadow = false;                                     // sem sombras à noite (desempenho)
+    luzesNoite.add(L, L.target);
   }
   modelo.add(luzesNoite);
   luzesNoite.visible = false;
@@ -734,14 +715,14 @@ async function alternaNoite() {
     salvoDia = { bg: scene.background, env: scene.environmentIntensity ?? 1, sky: sky.visible, hemi: hemi.intensity, sol: sol.intensity,
                  fog: scene.fog.color.getHex(), exp: renderer.toneMappingExposure };
     scene.background = new THREE.Color(0x070b16); scene.environmentIntensity = 0.04; sky.visible = false;
-    hemi.intensity = 0.035; sol.intensity = 0; scene.fog.color.set(0x070b16); renderer.toneMappingExposure = 1.15;
+    hemi.intensity = 0.035; sol.intensity = 0; sol.castShadow = false; scene.fog.color.set(0x070b16); renderer.toneMappingExposure = 1.15;
     luzesNoite.visible = true; aplicaGanho();
   } else if (salvoDia) {
     scene.background = salvoDia.bg; scene.environmentIntensity = salvoDia.env; sky.visible = salvoDia.sky; hemi.intensity = salvoDia.hemi;
-    sol.intensity = salvoDia.sol; scene.fog.color.setHex(salvoDia.fog); renderer.toneMappingExposure = salvoDia.exp; luzesNoite.visible = false;
+    sol.intensity = salvoDia.sol; sol.castShadow = !leve; scene.fog.color.setHex(salvoDia.fog); renderer.toneMappingExposure = salvoDia.exp; luzesNoite.visible = false;
   }
   if (typeof atualizaAmbiente === 'function') atualizaAmbiente();
-  if (noite && !audioLigado) status('Modo noite: ligue o Áudio para ouvir os passos, os equipamentos e a coruja');
+  if (noite && !audioLigado) status('Modo noite: ligue o Áudio para ouvir os passos e os equipamentos');
   $('btNoite').classList.toggle('ativo', noite);
   $('btNoite').querySelector('.ic').textContent = noite ? '🌙' : '☀️';
   $('painelNoite').classList.toggle('oculto', !noite);
@@ -753,6 +734,263 @@ async function alternaNoite() {
 }
 $('btNoite').addEventListener('click', alternaNoite);
 $('ganhoNoite').addEventListener('input', (e) => { ganho = Number(e.target.value); $('ganhoTxt').textContent = `${Math.round(ganho * 100)}%`; aplicaGanho(); });
+
+
+// ---------------------------------------------------------------- desempenho: mescla das peças estáticas
+// O GLB tem 1 nó por elemento do Revit (~4.000 nós, ~6.000 malhas) = milhares de "draw calls" por quadro.
+// Aqui as malhas de cada grupo da árvore (categoria · prefixo) com o mesmo material viram 1 malha só (camada 0).
+// As originais ficam na camada 1: não são desenhadas, mas continuam servindo para clique, propriedades e medição.
+// Se um grupo tiver peças ocultas e outras visíveis, ele volta a usar as originais (sincronizaMescla).
+let mesclados = new Map();
+function mesclaEstaticos() {
+  if (!modelo) return;
+  modelo.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(modelo.matrixWorld).invert();
+  const lotes = new Map();
+  for (const o of objetos) {
+    if (!o.isMesh || o.userData.animado || Array.isArray(o.material) || !o.geometry.index) continue;
+    const peca = o.userData.peca || o, g = grupoDe(peca);
+    const k = g + '|' + o.material.uuid + '|' + Object.keys(o.geometry.attributes).sort().join(',');
+    if (!lotes.has(k)) lotes.set(k, { g, mat: o.material, itens: [] });
+    lotes.get(k).itens.push(o);
+  }
+  let n = 0, antes = 0;
+  for (const L of lotes.values()) {
+    antes += L.itens.length;
+    if (L.itens.length < 2) continue;
+    const geos = L.itens.map((o) => {
+      const c = new THREE.BufferGeometry();
+      for (const [nome, at] of Object.entries(o.geometry.attributes)) c.setAttribute(nome, at.clone());
+      c.setIndex(o.geometry.index.clone());
+      c.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+      return c;
+    });
+    const mg = mergeGeometries(geos, false); geos.forEach((x) => x.dispose());
+    if (!mg) continue;
+    const m = new THREE.Mesh(mg, L.mat); m.castShadow = true; m.receiveShadow = true; m.name = 'mescla · ' + L.g;
+    m.userData.mescla = true; modelo.add(m); n++;
+    if (!mesclados.has(L.g)) mesclados.set(L.g, { malhas: [], itens: [], solto: false });
+    const r = mesclados.get(L.g); r.malhas.push(m); r.itens.push(...L.itens);
+    L.itens.forEach((o) => { o.userData.mesclado = true; o.layers.set(1); });
+  }
+  console.info(`mescla: ${antes} malhas -> ${n} malhas mescladas + ${antes - [...mesclados.values()].reduce((a, r) => a + r.itens.length, 0)} soltas`);
+}
+function grupoSolto(m) { const p = m.userData.peca || m; return !!mesclados.get(grupoDe(p))?.solto; }
+function sincronizaMescla() {
+  for (const r of mesclados.values()) {
+    const vis = r.itens.map((o) => (o.userData.peca || o).visible && o.visible);
+    const todos = vis.every(Boolean), nenhum = !vis.some(Boolean);
+    r.solto = !todos && !nenhum;
+    r.malhas.forEach((m) => (m.visible = todos));
+    r.itens.forEach((o) => { if (!(selecionado && (o.userData.peca || o) === selecionado)) o.layers.set(r.solto ? 0 : 1); });
+  }
+}
+
+// ---------------------------------------------------------------- modo leve (automático em máquinas mais fracas)
+let leve = false;
+function aplicaLeve(on) {
+  leve = on;
+  renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio, PR_MAX));
+  sol.castShadow = !on && !noite;
+  if (grama) grama.visible = !on && $('btGrama').classList.contains('ativo');
+  $('btLeve').classList.toggle('ativo', on);
+}
+$('btLeve').addEventListener('click', () => { aplicaLeve(!leve); status(leve ? 'Modo leve: sem sombras do sol, sem grama 3D, resolução 1×' : 'Qualidade normal'); });
+let medeFps = null;
+function iniciaMedicaoFps() { medeFps = { t: 0, q: 0, ignora: 30 }; }
+function contaFps(dt) {
+  if (!medeFps) return;
+  if (medeFps.ignora-- > 0) return;
+  medeFps.t += dt; medeFps.q++;
+  if (medeFps.t >= 4) {
+    const fps = medeFps.q / medeFps.t; medeFps = null;
+    console.info('FPS médio', fps.toFixed(1));
+    if (fps < 28 && !leve) { aplicaLeve(true); status(`Modo leve ativado automaticamente (${fps.toFixed(0)} fps). Clique em "Leve" para voltar.`); }
+  }
+}
+
+// ---------------------------------------------------------------- chaves seccionadoras (abrir / fechar com arco elétrico)
+// 69 kV (SC-xx.Fn / SL-xx.Fn, SE69_SC/SL_69kV_polo): abertura central – a lâmina gira 90° em torno da coluna central
+//   e abre os dois contatos (2 arcos por polo).
+// 23 kV (CHT-xx.A/B/C, chaves tripolares): abertura vertical – a lâmina gira ~75° na articulação; nas chaves
+//   invertidas (lâmina abaixo dos isoladores) ela cai para baixo. 1 arco por polo, no contato da ponta.
+// A lâmina é o maior pedaço de alumínio do polo; é separada da malha original na carga do modelo.
+let chaves = [], chavesAbertas = false, operando = false;
+const _v = new THREE.Vector3();
+function componentesTri(geo) {
+  const pos = geo.attributes.position, idx = geo.index.array, nv = pos.count, pai = new Int32Array(nv);
+  for (let i = 0; i < nv; i++) pai[i] = i;
+  const raiz = (a) => { while (pai[a] !== a) { pai[a] = pai[pai[a]]; a = pai[a]; } return a; };
+  const une = (a, b) => { a = raiz(a); b = raiz(b); if (a !== b) pai[b] = a; };
+  const mapa = new Map();
+  for (let i = 0; i < nv; i++) {
+    const k = `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+    if (mapa.has(k)) une(mapa.get(k), i); else mapa.set(k, i);
+  }
+  for (let t = 0; t < idx.length; t += 3) { une(idx[t], idx[t + 1]); une(idx[t], idx[t + 2]); }
+  const comp = new Map();
+  for (let t = 0; t < idx.length; t += 3) { const r = raiz(idx[t]); if (!comp.has(r)) comp.set(r, []); comp.get(r).push(t / 3); }
+  return [...comp.values()];
+}
+function caixaTri(geo, tris) {
+  const b = new THREE.Box3(), pos = geo.attributes.position, idx = geo.index.array;
+  for (const t of tris) for (let k = 0; k < 3; k++) b.expandByPoint(_v.fromBufferAttribute(pos, idx[t * 3 + k]));
+  return b;
+}
+function separaTri(geo, tris) {
+  const sel = new Set(tris), idx = geo.index.array, nova = new THREE.BufferGeometry();
+  for (const [nome, at] of Object.entries(geo.attributes)) {
+    const arr = new Float32Array(tris.length * 3 * at.itemSize); let j = 0;
+    for (const t of tris) for (let k = 0; k < 3; k++) { const v = idx[t * 3 + k]; for (let c = 0; c < at.itemSize; c++) arr[j++] = at.array[v * at.itemSize + c]; }
+    nova.setAttribute(nome, new THREE.BufferAttribute(arr, at.itemSize));
+  }
+  const resto = []; for (let t = 0; t < idx.length / 3; t++) if (!sel.has(t)) resto.push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
+  geo.disposeBoundsTree?.(); geo.setIndex(resto); geo.computeBoundsTree();
+  nova.computeBoundsTree();
+  return nova;
+}
+function preparaChaves() {
+  chaves = [];
+  const re = /^(S[CL]-\d+)\.F\d$|^(CHT-[A-Z0-9]+)\.[ABC]$/;
+  for (const peca of pecas) {
+    const nome = peca.userData.info?.nome || '', m = nome.match(re);
+    if (!m) continue;
+    const malhas = []; peca.traverse((x) => x.isMesh && malhas.push(x));
+    const alu = malhas.find((x) => /alumin/i.test(x.userData.matNome || x.material?.name || ''));
+    if (!alu || !alu.geometry.index) continue;
+    const porc = malhas.find((x) => /porcelana/i.test(x.userData.matNome || x.material?.name || ''));
+    let lam = null; const comps = [];
+    for (const c of componentesTri(alu.geometry)) {
+      const b = caixaTri(alu.geometry, c), s = b.getSize(new THREE.Vector3()), L = Math.max(s.x, s.z);
+      comps.push({ c, b, L });
+      if (!lam || L > lam.L) lam = { c, b, s, L };
+    }
+    if (!lam || lam.L < 0.25) continue;
+    // a lâmina pode vir em mais de um sólido sobreposto (contatos, chapas): leva junto tudo que está dentro dela
+    const caixaLam = lam.b.clone().expandByScalar(0.015), tris = [];
+    for (const k of comps) if (k === lam || caixaLam.containsBox(k.b)) tris.push(...k.c);
+    const geoLam = separaTri(alu.geometry, tris);
+    const eixoX = lam.s.x >= lam.s.z, d = new THREE.Vector3(eixoX ? 1 : 0, 0, eixoX ? 0 : 1);
+    const cen = lam.b.getCenter(new THREE.Vector3());
+    const ponta0 = cen.clone().addScaledVector(d, -lam.L / 2), ponta1 = cen.clone().addScaledVector(d, lam.L / 2);
+    const rot = !!m[1];                                   // 69 kV = rotativa central
+    let piv, eixo, ang, contatos;
+    if (rot) { piv = cen; eixo = new THREE.Vector3(0, 1, 0); ang = Math.PI / 2; contatos = [ponta0, ponta1]; }
+    else {
+      piv = ponta0; eixo = new THREE.Vector3(-d.z, 0, d.x); ang = THREE.MathUtils.degToRad(75); contatos = [ponta1];
+      let invertida = false;
+      if (porc) { porc.geometry.computeBoundingBox(); invertida = porc.geometry.boundingBox.getCenter(new THREE.Vector3()).y > cen.y + 0.02; }
+      const teste = d.clone().applyAxisAngle(eixo, 0.4);
+      if ((teste.y > 0) === invertida) ang = -ang;     // invertida: a ponta desce; normal: sobe
+    }
+    const pivo = new THREE.Object3D(); pivo.position.copy(piv); alu.add(pivo);
+    const lm = new THREE.Mesh(geoLam, alu.material); lm.position.copy(piv).negate(); pivo.add(lm);
+    lm.castShadow = true; lm.receiveShadow = true;
+    lm.userData = { peca, animado: true, matNome: alu.userData.matNome };
+    objetos.push(lm);
+    chaves.push({ grupo: m[1] || m[2], nome, alu, pivo, eixo, ang, contatos, t: 0, alvo: 0, arco: 0, lam: lm });
+  }
+  $('btChaves').classList.toggle('oculto', !chaves.length);
+}
+// arco elétrico: faíscas (linhas em zigue-zague), brilho azulado e 2 luzes reaproveitadas
+const texBrilho = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+  const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.25, 'rgba(190,215,255,0.9)'); r.addColorStop(0.6, 'rgba(110,140,255,0.35)'); r.addColorStop(1, 'rgba(80,90,255,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+})();
+const grupoArcos = new THREE.Group(); grupoArcos.name = 'Arcos elétricos'; scene.add(grupoArcos);
+const luzesArco = [0, 1].map(() => { const l = new THREE.PointLight(0x9cb8ff, 0, 25, 2); scene.add(l); return l; });
+const poolArco = [];
+function pegaArco(i) {
+  if (!poolArco[i]) {
+    const N = 14, mk = (cor, op) => new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3)),
+      new THREE.LineBasicMaterial({ color: cor, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const a = { l1: mk(0xf2f6ff, 1), l2: mk(0x8fb0ff, 0.8), sp: new THREE.Sprite(new THREE.SpriteMaterial({ map: texBrilho, color: 0xc8d8ff, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })) };
+    a.l1.frustumCulled = a.l2.frustumCulled = false;
+    grupoArcos.add(a.l1, a.l2, a.sp); poolArco[i] = a;
+  }
+  return poolArco[i];
+}
+function desenhaArco(a, p0, p1, forca) {
+  for (const [ln, amp] of [[a.l1, 0.06], [a.l2, 0.12]]) {
+    const arr = ln.geometry.attributes.position.array, N = arr.length / 3, d = p0.distanceTo(p1);
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1), bojo = Math.sin(Math.PI * t) * (0.15 + d * 0.35);       // o arco sobe (ar quente)
+      arr[i * 3] = p0.x + (p1.x - p0.x) * t + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
+      arr[i * 3 + 1] = p0.y + (p1.y - p0.y) * t + bojo + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
+      arr[i * 3 + 2] = p0.z + (p1.z - p0.z) * t + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
+    }
+    ln.geometry.attributes.position.needsUpdate = true; ln.material.opacity = forca * (0.7 + Math.random() * 0.3); ln.visible = true;
+  }
+  a.sp.position.copy(p0).lerp(p1, 0.5); a.sp.position.y += 0.1;
+  const e = (0.6 + p0.distanceTo(p1) * 1.5) * (0.7 + Math.random() * 0.6) * forca; a.sp.scale.set(e, e, e); a.sp.visible = true;
+}
+let bufArco = null;
+function somArcoProcedural() {
+  const ctx = listener.context, sr = ctx.sampleRate, n = Math.floor(sr * 1.1), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
+  let lp = 0, hp = 0, prev = 0, crep = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr, w = Math.random() * 2 - 1;
+    lp += 0.08 * (w - lp); hp = w - prev; prev = w;
+    if (Math.random() < 0.002) crep = 1; crep *= 0.995;                          // estalos
+    const estalo = w * Math.exp(-t / 0.012) * 1.2;                               // estouro na separação dos contatos
+    const zumb = (((t * 120) % 1) * 2 - 1) * 0.5 + Math.sin(2 * Math.PI * 240 * t) * 0.3; // zumbido 60 Hz (2ª/4ª harmônica)
+    const env = Math.exp(-t / 0.32) * (0.8 + 0.2 * Math.sin(2 * Math.PI * 9 * t));
+    d[i] = estalo + env * (zumb * 0.35 + hp * 0.35 * (0.4 + crep) + lp * 0.5);
+  }
+  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i])); for (let i = 0; i < n; i++) d[i] *= 0.9 / mx;
+  return b;
+}
+const fontesSomArco = new Map();
+function tocaArco(grupo, onde) {
+  try {
+    listener.context.resume();
+    bufArco = bufArco || somArcoProcedural();
+    let s = fontesSomArco.get(grupo);
+    if (!s) { s = new THREE.PositionalAudio(listener); s.setBuffer(bufArco); s.setRefDistance(12); s.setRolloffFactor(0.7); s.setVolume(1.0);
+      const o = new THREE.Object3D(); o.position.copy(onde); scene.add(o); o.add(s); fontesSomArco.set(grupo, s); }
+    if (s.isPlaying) s.stop(); s.setPlaybackRate(0.92 + Math.random() * 0.16); s.play();
+  } catch (e) { console.warn('som do arco', e); }
+}
+function operaChaves() {
+  if (!chaves.length || operando) return;
+  const abrir = !chavesAbertas; chavesAbertas = abrir; operando = true;
+  const grupos = [...new Set(chaves.map((c) => c.grupo))];
+  grupos.forEach((g, i) => setTimeout(() => {
+    const cs = chaves.filter((c) => c.grupo === g);
+    cs.forEach((c) => { c.alvo = abrir ? 1 : 0; if (abrir) c.arco = 0.55 + Math.random() * 0.15; });
+    if (abrir) { const p = cs[0].alu.localToWorld(cs[0].contatos[0].clone()); tocaArco(g, p); }
+    if (i === grupos.length - 1) setTimeout(() => (operando = false), 1500);
+  }, i * 700));
+  $('btChaves').querySelector('span:last-child').textContent = abrir ? 'Fechar chaves' : 'Abrir chaves';
+  $('btChaves').classList.toggle('ativo', abrir);
+  status(abrir ? `Abrindo ${grupos.length} seccionadoras (${chaves.length} polos)…` : 'Fechando as seccionadoras…');
+}
+$('btChaves').addEventListener('click', operaChaves);
+function animaChaves(dt) {
+  if (!chaves.length) return;
+  let nA = 0, li = 0; const ativos = [];
+  for (const c of chaves) {
+    if (c.t !== c.alvo) {
+      c.t = THREE.MathUtils.clamp(c.t + (c.alvo > c.t ? 1 : -1) * dt / 1.3, 0, 1);
+      const e = c.t * c.t * (3 - 2 * c.t);
+      c.pivo.quaternion.setFromAxisAngle(c.eixo, e * c.ang);
+    }
+    if (c.arco > 0) {
+      c.arco -= dt; const forca = Math.min(1, c.arco / 0.25);
+      for (const pt of c.contatos) {
+        const fixo = c.alu.localToWorld(pt.clone()), movel = c.lam.localToWorld(pt.clone());
+        if (fixo.distanceTo(movel) < 0.004) continue;
+        desenhaArco(pegaArco(nA++), fixo, movel, forca);
+        if (!ativos.find((q) => q.g === c.grupo)) ativos.push({ g: c.grupo, p: fixo, f: forca });
+      }
+    }
+  }
+  for (let i = nA; i < poolArco.length; i++) { poolArco[i].l1.visible = poolArco[i].l2.visible = poolArco[i].sp.visible = false; }
+  luzesArco.forEach((l, i) => { const a = ativos[i]; if (a) { l.position.copy(a.p); l.intensity = (noite ? 25 : 60) * a.f * (0.5 + Math.random()); } else l.intensity = 0; });
+}
+window.__se = { renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, operaChaves, aplicaLeve };
 
 // ---------------------------------------------------------------- hot-reload do modelo
 async function vigia() {
@@ -774,6 +1012,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
+  animaChaves(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   renderer.render(scene, camera);
   css2d.render(scene, camera);

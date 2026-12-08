@@ -8,9 +8,9 @@
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-      "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js"
+      "three": "./vendor/three/three.module.min.js",
+      "three/addons/": "./vendor/three/addons/",
+      "three-mesh-bvh": "./vendor/three-mesh-bvh.module.js"
     }
   }
   </script>
@@ -65,6 +65,8 @@
     <button id="btAudio" title="Ligar / desligar áudio"><span class="ic">🔇</span><span>Áudio</span></button>
     <button id="btNoite" title="Noite: refletores ligados (EM-017 / MC-016)"><span class="ic">☀️</span><span>Noite</span></button>
     <button id="btGrama" title="Mostrar / ocultar grama"><span class="ic">🌿</span><span>Grama</span></button>
+    <button id="btChaves" class="oculto" title="Simular abertura / fechamento das chaves seccionadoras (com arco elétrico)"><span class="ic">⚡</span><span>Abrir chaves</span></button>
+    <button id="btLeve" title="Modo leve: menos sombras e efeitos, para computadores mais fracos"><span class="ic">🪶</span><span>Leve</span></button>
     <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
   </nav>
 
