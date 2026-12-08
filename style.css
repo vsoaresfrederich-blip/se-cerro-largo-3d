@@ -223,3 +223,13 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
 @media (max-width: 720px) { #menu .grade { grid-template-columns: 1fr; } }
 /* ---------- Etapa 6: vinheta ótica (custo zero de GPU) ---------- */
 #vinheta { position: fixed; inset: 0; pointer-events: none; z-index: 1; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(0,0,0,.38) 100%); }
+
+/* SCADA móvel e redimensionável + números operativos */
+#painelScada { resize: both; overflow: hidden; min-width: 420px; min-height: 120px; }
+#painelScada header { cursor: move; user-select: none; touch-action: none; }
+#painelScada header button { cursor: pointer; }
+#painelScada.arrastando { opacity: .92; box-shadow: 0 14px 44px rgba(0,0,0,.65), 0 0 0 1px #4cc3ff; }
+#painelScada #corpoScada { flex: 1; }
+svg.unifilar .cod { fill: #7fdcff; font-size: 8.6px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
+svg.unifilar .cod.terra { fill: #ffd84d; }
+.codop { color: #7fdcff; font-family: ui-monospace, Consolas, monospace; }

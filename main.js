@@ -1241,13 +1241,13 @@ function bip() {
 // tipo: DJ = disjuntor · SC = seccionadora em série · SL = seccionadora com lâmina de terra · BY = chave de by-pass
 // dj = disjuntor que precisa estar ABERTO para manobrar a chave (manobra sem carga); terra = nó aterrado pela LT.
 const VAOS = [
-  { id: 'LT', setor: 'AT', nome: 'Bay de LT 69 kV' },
+  { id: 'LT', setor: 'AT', nome: 'Bay de LT 69 kV – S. Rosa (LT3)' },
   { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-1' },
   { id: 'AT1', setor: 'AT', nome: 'Módulo AT TR-2' },
   { id: 'MT2', setor: 'MT', nome: `Saída ${KV_MT} TR-1` },
   { id: 'MT1', setor: 'MT', nome: `Saída ${KV_MT} TR-2` },
-  { id: 'TF1', setor: 'MT', nome: 'Bay de Transferência – seção 1 (GT2)' },
-  { id: 'TF2', setor: 'MT', nome: 'Bay de Transferência – seção 2 (TRANSF)' },
+  { id: 'TF1', setor: 'MT', nome: 'Transferência TRANSF-2 (GT2 – seção 1)' },
+  { id: 'TF2', setor: 'MT', nome: 'Transferência TRANSF-1 (seção 2)' },
   { id: 'IB', setor: 'MT', nome: 'Interbarras IB_P2-P1' },
   { id: 'AL21', setor: 'MT', alim: true, nome: 'Alimentador CLA21 (AL21)' },
   { id: 'AL22', setor: 'MT', alim: true, nome: 'Alimentador CLA22 (AL22)' },
@@ -1615,7 +1615,7 @@ function atualizaEtiquetas() {
     if (!e.rot) continue;
     const t = textoEtiqueta(e), el = e.rot.element;
     el.className = `etq ${e.mov ? 'mov' : e.fechado ? 'fech' : 'abe'} ${t.en === 'ENERGIZADO' ? 'en' : t.en === 'ATERRADO' ? 'at' : 'de'}${e.vao === vaoSel ? ' sel' : ''}`;
-    el.innerHTML = `<b>${e.id}</b><span>${t.pos}</span><i>${t.en}</i>`;
+    el.innerHTML = `<b>${COD[e.id] ? COD[e.id] + ' · ' : ''}${e.id}</b><span>${t.pos}</span><i>${t.en}</i>`;
   }
   for (const t of TRAFOS) {
     if (!t.rot) continue;
@@ -1785,7 +1785,7 @@ function renderPainel() {
   const trVao = { AT1: 'TR-2', MT1: 'TR-2', AT2: 'TR-1', MT2: 'TR-1' }[vaoSel];
   if (trVao) h += `<div class="linha"><button data-acao="isolar" data-tr="${trVao}" class="${areasIsoladas.has(trVao) ? 'verde' : ''}">🚧 ${areasIsoladas.has(trVao) ? 'Retirar delimitação' : 'Isolar área de manutenção'} (${trVao})</button></div>`;
   if (vaoSel === 'LT') h += `<div class="linha">LT 69 kV (outra ponta): <b class="${linhaRemota ? 'en' : 'de'}">${linhaRemota ? 'ENERGIZADA' : 'DESLIGADA'}</b><button data-acao="linha">${linhaRemota ? 'Desligar na outra ponta' : 'Religar na outra ponta'}</button></div>`;
-  h += '<table class="eqs">' + els.map((e) => `<tr><td><b>${e.id}</b><small>${TIPO_TXT[e.tipo]} · ${e.desc}</small></td><td>${chipEstado(e)}</td><td><button data-op="${e.id}" ${e.mov || ocupado ? 'disabled' : ''}>${e.fechado ? 'Abrir' : 'Fechar'}</button></td></tr>`).join('') + '</table>';
+  h += '<table class="eqs">' + els.map((e) => `<tr><td><b>${COD[e.id] ? `<span class="codop">${COD[e.id]}</span> ` : ''}${e.id}</b><small>${TIPO_TXT[e.tipo]} · ${e.desc}</small></td><td>${chipEstado(e)}</td><td><button data-op="${e.id}" ${e.mov || ocupado ? 'disabled' : ''}>${e.fechado ? 'Abrir' : 'Fechar'}</button></td></tr>`).join('') + '</table>';
   h += `<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · clique num DJ ou chave no pátio para selecionar o vão</p></div>`;
   p.innerHTML = h;
 }
@@ -1864,70 +1864,86 @@ const ruidoTele = () => 1 + (Math.random() - 0.5) * 0.006;
 // ---------------------------------------------------------------- SCADA: unifilar SVG interativo
 const COR_NO = { ENERGIZADO: '#ff3b30', DESENERGIZADO: '#2ecc71', ATERRADO: '#ffd400', CURTO: '#ff00ff' };
 let scadaAba = 'unifilar';
+// números operativos conforme o unifilar CLA-EL-086 rev00 (LT do modelo = LT3 S. Rosa, confirmado em 08/12/2026)
+const COD = {
+  'SL-02': '89-50', 'DJ-02': '52-9', 'SC-04': '89-48', 'SC-05': '89-52',
+  'SC-01': '89-36', 'DJ-01': '52-16', 'SL-01': '89-38', 'SC-02': '89-4', 'SC-03': '89-32',
+  'CHMT-GTR1-R': '29-58', 'DG-02': '52-20', 'CHMT-GTR1-L': '29-60', 'CHT-GTR1': '89-42',
+  'CHMT-GTR2-R': '29-54', 'DG-05': '52-10', 'CHMT-GTR2-L': '29-56', 'CHT-GTR2': '89-40',
+  'CHMT-GT2-R': '29-110', 'DG-01': '24-2', 'CHMT-GT2-L': '29-112', 'DG-04': '24-1',
+  'CHMT-IB-L': '29-98', 'DG-03': '24-3', 'CHMT-IB-R': '29-100', 'CHT-IB': '29-102',
+  'CHMT-AL21-R': '29-104', 'RL-02': '52-21', 'CHMT-AL21-L': '29-106', 'CHT-AL21': '29-108',
+  'CHMT-AL22-R': '29-116', 'RL-01': '52-22', 'CHMT-AL22-L': '29-118', 'CHT-AL22': '29-120',
+  'CHMT-AL23-R': '29-122', 'AF-02': '52-23', 'CHMT-AL23-L': '29-124', 'CHT-AL23': '29-126',
+  'CHMT-AL24-R': '29-128', 'AF-01': '52-24', 'CHMT-AL24-L': '29-130', 'CHT-AL24': '29-132',
+  'RL-03': '52-14', 'RL-04': '52-13', 'RL-05': '52-12', 'RL-06': '52-11', 'RL-07': '52-18',
+};
+const COD_TERRA = { 'SL-02': '89-3' };
+const cod = (id) => COD[id] || id;
 function svgUnifilar() {
   const o = [];
   const cor = (n) => COR_NO[TOPO.estadoNo(n)] || '#888';
   const L = (x1, y1, x2, y2, n, w = 2.4) => o.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${cor(n)}" stroke-width="${w}" data-no="${n}"/>`);
   const T = (x, y, t, a = 'middle', c = 'rotulo') => o.push(`<text x="${x}" y="${y}" text-anchor="${a}" class="${c}">${t}</text>`);
-  const sel = (id) => ELEM[id] && ELEM[id].vao === vaoSel ? ' sel' : '';
-  const SW = (x, y, id, h = false) => {                      // seccionadora (14 px), centro (x,y)
+  const sel = (id) => (ELEM[id] && ELEM[id].vao === vaoSel ? ' sel' : '');
+  const N = (x, y, id, lado) => { if (lado === 'b') { T(x, y + 17, cod(id), 'middle', 'cod'); return; } const d = lado === 'e' ? -11 : 11; T(x + d, y + 3, cod(id), lado === 'e' ? 'end' : 'start', 'cod'); };
+  const SW = (x, y, id, h = false, lado = 'd') => {                  // seccionadora (14 px), centro (x,y)
     const e = ELEM[id]; if (!e) return;
     const c = eqEnergizado(e) ? '#ff3b30' : '#2ecc71', mv = e.mov ? ' mov' : '';
     const [a, b] = h ? [[x - 7, y], [x + 7, y]] : [[x, y - 7], [x, y + 7]];
     const lam = e.fechado ? `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="2.6"/>`
       : h ? `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0] - 2}" y2="${b[1] - 9}" stroke="${c}" stroke-width="2.6"/>` : `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0] + 9}" y2="${b[1] - 2}" stroke="${c}" stroke-width="2.6"/>`;
     let t = '';
-    if (e.terraNo) { const ec = e.terra ? '#ffd400' : '#667'; t = `<g stroke="${ec}" stroke-width="1.6"><line x1="${x - 16}" y1="${y + 5}" x2="${x - 9}" y2="${y + 5}"/><line x1="${x - 18}" y1="${y + 8}" x2="${x - 18}" y2="${y + 2}"/><line x1="${x - 21}" y1="${y + 7}" x2="${x - 21}" y2="${y + 3}"/></g>`; }
-    o.push(`<g class="eq${sel(id)}${mv}" data-id="${id}"><rect x="${x - 10}" y="${y - 10}" width="20" height="20" fill="transparent"/><circle cx="${a[0]}" cy="${a[1]}" r="1.8" fill="${c}"/>${lam}${t}</g>`);
+    if (e.terraNo) { const ec = e.terra ? '#ffd400' : '#667', s = lado === 'e' ? 1 : -1;
+      t = `<g stroke="${ec}" stroke-width="1.6"><line x1="${x + s * 9}" y1="${y + 5}" x2="${x + s * 16}" y2="${y + 5}"/><line x1="${x + s * 18}" y1="${y + 8}" x2="${x + s * 18}" y2="${y + 2}"/><line x1="${x + s * 21}" y1="${y + 7}" x2="${x + s * 21}" y2="${y + 3}"/></g>`;
+      if (COD_TERRA[id]) t += `<text x="${x + s * 24}" y="${y + 8}" text-anchor="${s > 0 ? 'start' : 'end'}" class="cod terra">${COD_TERRA[id]}</text>`; }
+    o.push(`<g class="eq${sel(id)}${mv}" data-id="${id}"><title>${cod(id)} · ${id} – ${e.desc}</title><rect x="${x - 10}" y="${y - 10}" width="20" height="20" fill="transparent"/><circle cx="${a[0]}" cy="${a[1]}" r="1.8" fill="${c}"/>${lam}${t}</g>`);
+    if (!h) N(x, y, id, lado);
   };
-  const DJ = (x, y, id) => {
+  const DJ = (x, y, id, lado = 'd') => {
     const e = ELEM[id]; if (!e) return;
     const f = e.fechado ? '#e02a2a' : '#1e9e3a', mv = e.mov ? ' mov' : '';
-    o.push(`<g class="eq dj${sel(id)}${mv}" data-id="${id}"><rect x="${x - 7}" y="${y - 7}" width="14" height="14" fill="${f}" stroke="#fff" stroke-width="1"/></g>`);
+    o.push(`<g class="eq dj${sel(id)}${mv}" data-id="${id}"><title>${cod(id)} · ${id} – ${e.desc}</title><rect x="${x - 7}" y="${y - 7}" width="14" height="14" fill="${f}" stroke="#fff" stroke-width="1"/></g>`);
+    N(x, y, id, lado);
   };
   const TRS = (x, y, nome, h, xn) => {
     o.push(`<circle cx="${x}" cy="${y - 8}" r="11" fill="none" stroke="${cor(h)}" stroke-width="2.2"/><circle cx="${x}" cy="${y + 8}" r="11" fill="none" stroke="${cor(xn)}" stroke-width="2.2"/>`);
     const t = tele.tr[nome];
-    T(x + 18, y - 14, `${nome} · ${S_NOM_TR} MVA`, 'start', 'tit');
+    T(x + 18, y - 14, `${nome} · 69/23,1 kV · ${S_NOM_TR} MVA`, 'start', 'tit');
     T(x + 18, y - 2, t.en ? `69,0 kV · ${fmt(t.I69 * ruidoTele())} A` : '0,0 kV · 0 A', 'start');
     T(x + 18, y + 10, t.en ? `23,1 kV · ${fmt(t.I23 * ruidoTele())} A · ${fmt(t.S, 1)} MVA` : '0,0 kV · 0 A', 'start');
     T(x + 18, y + 22, `Óleo ${fmt(t.T, 1)} °C · Vent. ${t.vent ? 'LIGADA' : 'desl.'}`, 'start', t.T > 65 ? 'quente' : 'rotulo');
   };
   // ---- 69 kV
-  const yB = 170;
-  T(450, 14, `LT 69 kV · ${TOPO.estadoNo('LINHA') === 'ENERGIZADO' ? '69,0 kV' : '0,0 kV'} · ${fmt(tele.lt * ruidoTele())} A`, 'middle', 'tit');
-  L(450, 20, 450, 33, 'LINHA'); SW(450, 40, 'SL-02'); L(450, 47, 450, 73, 'BL_A'); DJ(450, 80, 'DJ-02'); L(450, 87, 450, 113, 'BL_B'); SW(450, 120, 'SC-04'); L(450, 127, 450, yB, 'B69');
-  L(450, 26, 492, 26, 'LINHA'); L(492, 26, 492, 93, 'LINHA'); SW(492, 100, 'SC-05'); L(492, 107, 492, yB, 'B69');
-  T(462, 43, 'SL-02', 'start', 'id'); T(462, 83, 'DJ-02', 'start', 'id'); T(462, 123, 'SC-04', 'start', 'id'); T(500, 103, 'SC-05', 'start', 'id');
-  L(150, yB, 800, yB, 'B69', 4); T(152, yB - 6, `Barra 69 kV · ${TOPO.estadoNo('B69') === 'ENERGIZADO' ? '69,0' : '0,0'} kV`, 'start', 'tit');
+  const yB = 170, xl = 520, x2 = 330, x1 = 780;
+  T(xl, 12, `LT 69 kV – S. ROSA (LT3) · ${TOPO.estadoNo('LINHA') === 'ENERGIZADO' ? '69,0 kV' : '0,0 kV'} · ${fmt(tele.lt * ruidoTele())} A`, 'middle', 'tit');
+  L(xl, 18, xl, 33, 'LINHA'); SW(xl, 40, 'SL-02', false, 'e'); L(xl, 47, xl, 73, 'BL_A'); DJ(xl, 80, 'DJ-02', 'e'); L(xl, 87, xl, 113, 'BL_B'); SW(xl, 120, 'SC-04', false, 'e'); L(xl, 127, xl, yB, 'B69');
+  L(xl, 24, xl + 42, 24, 'LINHA'); L(xl + 42, 24, xl + 42, 93, 'LINHA'); SW(xl + 42, 100, 'SC-05'); L(xl + 42, 107, xl + 42, yB, 'B69');
+  L(200, yB, 870, yB, 'B69', 4); T(202, yB - 6, `BARRA P 69 kV · ${TOPO.estadoNo('B69') === 'ENERGIZADO' ? '69,0' : '0,0'} kV`, 'start', 'tit');
   // TR-2 (norte)
-  const x2 = 250;
-  L(x2, yB, x2, 193, 'B69'); SW(x2, 200, 'SC-01'); L(x2, 207, x2, 233, 'T1_B'); DJ(x2, 240, 'DJ-01'); L(x2, 247, x2, 273, 'T1_A'); SW(x2, 280, 'SL-01'); L(x2, 287, x2, 312, 'TR01H');
-  L(x2, yB, 292, yB, 'B69'); L(292, yB, 292, 233, 'B69'); SW(292, 240, 'SC-02'); L(292, 247, 292, 302, 'TR01H'); L(292, 302, x2, 302, 'TR01H');
-  T(x2 - 12, 203, 'SC-01', 'end', 'id'); T(x2 - 12, 243, 'DJ-01', 'end', 'id'); T(x2 - 24, 283, 'SL-01', 'end', 'id'); T(300, 243, 'SC-02', 'start', 'id');
+  L(x2, yB, x2, 193, 'B69'); SW(x2, 200, 'SC-01', false, 'e'); L(x2, 207, x2, 233, 'T1_B'); DJ(x2, 240, 'DJ-01', 'e'); L(x2, 247, x2, 273, 'T1_A'); SW(x2, 280, 'SL-01', false, 'e'); L(x2, 287, x2, 312, 'TR01H');
+  L(x2, yB, x2 + 42, yB, 'B69'); L(x2 + 42, yB, x2 + 42, 233, 'B69'); SW(x2 + 42, 240, 'SC-02'); L(x2 + 42, 247, x2 + 42, 302, 'TR01H'); L(x2 + 42, 302, x2, 302, 'TR01H');
   TRS(x2, 330, 'TR-2', 'TR01H', 'TR01X');
   // TR-1 (sul)
-  const x1 = 700;
-  L(x1, yB, x1, 213, 'B69'); SW(x1, 220, 'SC-03'); L(x1, 227, x1, 312, 'TR02H'); T(x1 - 12, 223, 'SC-03', 'end', 'id');
+  L(x1, yB, x1, 213, 'B69'); SW(x1, 220, 'SC-03', false, 'e'); L(x1, 227, x1, 312, 'TR02H');
   TRS(x1, 330, 'TR-1', 'TR02H', 'TR02X');
   // ---- 23,1 kV
   const yP = 455, yT = 545;
   const MTtr = (x, xb, R, D, Lc, BY, nx, a, b, bp, bt) => {
     L(x, 349, x, 378, nx); SW(x, 385, R); L(x, 392, x, 398, a); DJ(x, 405, D); L(x, 412, x, 418, b); SW(x, 425, Lc); L(x, 432, x, yP, bp);
-    T(x + 12, 408, D, 'start', 'id');
-    L(x, 372, xb, 372, nx); L(xb, 372, xb, 493, nx); SW(xb, 500, BY); L(xb, 507, xb, yT, bt); T(xb - 10, 503, BY.replace('CHT-', ''), 'end', 'id');
+    L(x, 372, xb, 372, nx); L(xb, 372, xb, 493, nx); SW(xb, 500, BY); L(xb, 507, xb, yT, bt);
   };
-  MTtr(x2, 215, 'CHMT-GTR1-R', 'DG-02', 'CHMT-GTR1-L', 'CHT-GTR1', 'TR01X', 'G1A', 'G1B', 'BP1', 'BT1');
-  MTtr(x1, 740, 'CHMT-GTR2-R', 'DG-05', 'CHMT-GTR2-L', 'CHT-GTR2', 'TR02X', 'G2A', 'G2B', 'BP2', 'BT2');
-  L(30, yP, 400, yP, 'BP1', 4); L(500, yP, 870, yP, 'BP2', 4); L(30, yT, 400, yT, 'BT1', 4); L(500, yT, 870, yT, 'BT2', 4);
+  MTtr(x2, x2 - 40, 'CHMT-GTR1-R', 'DG-02', 'CHMT-GTR1-L', 'CHT-GTR1', 'TR01X', 'G1A', 'G1B', 'BP1', 'BT1');
+  MTtr(x1, x1 + 40, 'CHMT-GTR2-R', 'DG-05', 'CHMT-GTR2-L', 'CHT-GTR2', 'TR02X', 'G2A', 'G2B', 'BP2', 'BT2');
+  L(25, yP, 470, yP, 'BP1', 4); L(560, yP, 990, yP, 'BP2', 4); L(25, yT, 470, yT, 'BT1', 4); L(560, yT, 990, yT, 'BT2', 4);
   const kv = (n) => (TOPO.estadoNo(n) === 'ENERGIZADO' ? '23,1' : '0,0');
-  T(32, yP - 6, `P1 · ${kv('BP1')} kV`, 'start', 'tit'); T(868, yP - 6, `P2 · ${kv('BP2')} kV`, 'end', 'tit');
-  T(32, yT + 14, `T1 · ${kv('BT1')} kV`, 'start', 'tit'); T(868, yT + 14, `T2 · ${kv('BT2')} kV`, 'end', 'tit');
-  // interbarras e seccionamento da barra T
-  L(400, yP, 403, yP, 'BP1'); SW(410, yP, 'CHMT-IB-R', true); L(417, yP, 435, yP, 'IBA'); DJ(442, yP, 'DG-03'); L(449, yP, 467, yP, 'IBB'); SW(474, yP, 'CHMT-IB-L', true); L(481, yP, 500, yP, 'BP2');
-  T(450, yP + 22, 'IB · DG-03', 'middle', 'id');
-  L(400, yT, 443, yT, 'BT1'); SW(450, yT, 'CHT-IB', true); L(457, yT, 500, yT, 'BT2'); T(450, yT - 10, 'CHT-IB', 'middle', 'id');
-  // alimentadores da seção 1 (com chaves e by-pass)
+  T(27, yP - 6, `BARRA P1 · ${kv('BP1')} kV`, 'start', 'tit'); T(988, yP - 6, `BARRA P2 · ${kv('BP2')} kV`, 'end', 'tit');
+  T(27, yT + 14, `BARRA T1 · ${kv('BT1')} kV`, 'start', 'tit'); T(988, yT + 14, `BARRA T2 · ${kv('BT2')} kV`, 'end', 'tit');
+  // interbarras IB_P2-P1 e seccionamento da barra T (29-102)
+  L(470, yP, 478, yP, 'BP1'); SW(485, yP, 'CHMT-IB-R', true); L(492, yP, 508, yP, 'IBA'); DJ(515, yP, 'DG-03', 'b'); L(522, yP, 538, yP, 'IBB'); SW(545, yP, 'CHMT-IB-L', true); L(552, yP, 560, yP, 'BP2');
+  T(485, yP - 10, cod('CHMT-IB-R'), 'middle', 'cod'); T(545, yP - 10, cod('CHMT-IB-L'), 'middle', 'cod'); T(515, yP + 29, 'IB_P2-P1', 'middle', 'id');
+  L(470, yT, 508, yT, 'BT1'); SW(515, yT, 'CHT-IB', true); L(522, yT, 560, yT, 'BT2'); T(515, yT - 10, cod('CHT-IB'), 'middle', 'cod');
+  // alimentadores da seção 1 (chaves + by-pass)
   const AL = (x, al) => {
     const dj = DJ_ALIM[al], a = tele.alim[al] || { I: 0 };
     L(x, yP, x, 463, 'BP1'); SW(x, 470, `CHMT-${al}-R`); L(x, 477, x, 481, `${al}A`); DJ(x, 488, dj); L(x, 495, x, 499, `${al}B`); SW(x, 506, `CHMT-${al}-L`); L(x, 513, x, 575, al);
@@ -1935,22 +1951,22 @@ function svgUnifilar() {
     L(x, 522, x + 12, 522, al); L(x + 12, 522, x + 12, 528, al); SW(x + 12, 533, `CHT-${al}`); L(x + 12, 540, x + 12, yT, 'BT1');
     T(x, 597, NOME_ALIM[al], 'middle', 'tit'); T(x, 608, CARGAS[al] ? `${fmt(a.I * ruidoTele())} A` : 'futuro', 'middle');
   };
-  AL(50, 'AL24'); AL(95, 'AL23'); AL(140, 'AL22'); AL(180, 'AL21');
+  AL(40, 'AL24'); AL(95, 'AL23'); AL(150, 'AL22'); AL(205, 'AL21');
   // TSA
-  L(300, yP, 300, 485, 'BP1'); o.push(`<circle cx="300" cy="492" r="7" fill="none" stroke="${cor('BP1')}" stroke-width="2"/>`); T(300, 512, 'TSA', 'middle', 'id');
-  // transferência seção 1 (GT2) e seção 2 (DG-04)
-  L(345, yP, 345, 463, 'BP1'); SW(345, 470, 'CHMT-GT2-R'); L(345, 477, 345, 481, 'GT2A'); DJ(345, 488, 'DG-01'); L(345, 495, 345, 499, 'GT2B'); SW(345, 506, 'CHMT-GT2-L'); L(345, 513, 345, yT, 'BT1');
-  T(357, 491, 'TRANSF · DG-01', 'start', 'id');
-  L(650, yP, 650, 481, 'BP2'); DJ(650, 488, 'DG-04'); L(650, 495, 650, yT, 'BT2'); T(662, 491, 'TRANSF · DG-04', 'start', 'id');
-  // alimentadores da seção 2 (só o DJ está no modelo)
+  L(252, yP, 252, 485, 'BP1'); o.push(`<circle cx="252" cy="492" r="7" fill="none" stroke="${cor('BP1')}" stroke-width="2"/>`); T(252, 512, 'TSA', 'middle', 'id');
+  // TRANSF-2 (GT2, seção 1) e TRANSF-1 (DG-04, seção 2)
+  L(410, yP, 410, 463, 'BP1'); SW(410, 470, 'CHMT-GT2-R'); L(410, 477, 410, 481, 'GT2A'); DJ(410, 488, 'DG-01'); L(410, 495, 410, 499, 'GT2B'); SW(410, 506, 'CHMT-GT2-L'); L(410, 513, 410, yT, 'BT1');
+  T(410, 562, 'TRANSF-2', 'middle', 'tit');
+  L(735, yP, 735, 481, 'BP2'); DJ(735, 488, 'DG-04'); L(735, 495, 735, yT, 'BT2'); T(735, 562, 'TRANSF-1', 'middle', 'tit');
+  // alimentadores da seção 2 (no modelo só o DJ)
   const RL = (x, n) => {
     const dj = DJ_ALIM[n], a = tele.alim[n] || { I: 0 };
     L(x, yP, x, 481, 'BP2'); DJ(x, 488, dj); L(x, 495, x, 575, n);
     o.push(`<polygon points="${x - 5},${575} ${x + 5},${575} ${x},${584}" fill="${cor(n)}"/>`);
     T(x, 597, NOME_ALIM[n], 'middle', 'tit'); T(x, 608, `${fmt(a.I * ruidoTele())} A`, 'middle');
   };
-  RL(530, 'RL03'); RL(570, 'RL04'); RL(610, 'RL05'); RL(790, 'RL06'); RL(835, 'RL07');
-  return `<svg viewBox="0 0 900 615" class="unifilar">${o.join('')}</svg>`;
+  RL(585, 'RL03'); RL(630, 'RL04'); RL(675, 'RL05'); RL(890, 'RL06'); RL(950, 'RL07');
+  return `<svg viewBox="0 0 1000 615" class="unifilar">${o.join('')}</svg>`;
 }
 const CORES_SOE = { MANOBRA: '#8fd3ff', BLOQUEIO: '#ffb347', 'PROTEÇÃO': '#ff6b6b', ALARME: '#ffd84d', SISTEMA: '#b7c3cf', 'CENÁRIO': '#9be59b', 'NR-10': '#ff8cf0' };
 function renderScada() {
@@ -1965,6 +1981,28 @@ $('painelScada').addEventListener('click', (ev) => {
   if (ev.target.closest('.exportar')) { window.exportaRelatorio?.(); return; }
   const g = ev.target.closest('g.eq'); if (g) { selecionaVao(ELEM[g.dataset.id].vao, false); operar(g.dataset.id, 'alternar'); }
 });
+// janela do SCADA móvel: arraste pela barra de título (duplo clique volta à posição padrão); posição guardada no navegador
+(() => {
+  const p = $('painelScada'), hd = p.querySelector('header');
+  const aplica = (x, y) => {
+    const w = p.offsetWidth, h = p.offsetHeight;
+    x = THREE.MathUtils.clamp(x, 0, Math.max(0, innerWidth - Math.min(w, 120))); y = THREE.MathUtils.clamp(y, 0, Math.max(0, innerHeight - 40));
+    p.style.left = x + 'px'; p.style.top = y + 'px'; p.style.right = 'auto'; p.style.bottom = 'auto';
+  };
+  const salvo = JSON.parse(localStorageSeguro('scadaPos') || 'null');
+  if (salvo) requestAnimationFrame(() => aplica(salvo.x, salvo.y));
+  let arr = null;
+  hd.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('button')) return;
+    const r = p.getBoundingClientRect(); arr = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+    hd.setPointerCapture(ev.pointerId); p.classList.add('arrastando'); ev.preventDefault();
+  });
+  hd.addEventListener('pointermove', (ev) => { if (arr) aplica(ev.clientX - arr.dx, ev.clientY - arr.dy); });
+  const solta = () => { if (!arr) return; arr = null; p.classList.remove('arrastando'); const r = p.getBoundingClientRect(); localStorageSeguro('scadaPos', JSON.stringify({ x: r.left, y: r.top })); };
+  hd.addEventListener('pointerup', solta); hd.addEventListener('pointercancel', solta);
+  hd.addEventListener('dblclick', (ev) => { if (ev.target.closest('button')) return; p.style.left = p.style.top = p.style.right = p.style.bottom = ''; localStorageSeguro('scadaPos', 'null'); });
+  addEventListener('resize', () => { const r = p.getBoundingClientRect(); if (p.style.left) aplica(r.left, r.top); });
+})();
 $('btScada').addEventListener('click', () => { const on = !$('painelScada').classList.toggle('oculto'); $('btScada').classList.toggle('ativo', on); renderScada(); });
 let tScada = 0;
 
