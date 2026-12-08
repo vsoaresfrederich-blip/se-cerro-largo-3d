@@ -399,6 +399,7 @@ function criaGrama(caixa) {
 
 // ---------------------------------------------------------------- navegação
 let modo = 'orbita';
+let bloqueioNR10 = null;   // definido na Etapa 4 (barreira da zona de risco)
 const teclas = {};
 let velY = 0;
 const OLHO = 1.70;
@@ -407,6 +408,7 @@ function alternaModo() {
     modo = 'caminhada';
     const p = pontoNoChao(camera.position.x, camera.position.z) ?? centro.y;
     if (camera.position.y > p + 30) camera.position.set(centro.x, p + OLHO, centro.z + raio * 0.6);
+    baseY = null; colisores = null;
     orbit.enabled = false; try { walk.lock(); } catch { status('Clique na cena para andar'); }
   } else { modo = 'orbita'; walk.unlock(); orbit.enabled = true; orbit.target.copy(pontoFrente(20)); }
   atualizaUIModo();
@@ -430,18 +432,44 @@ function pontoNoChao(x, z, deY = null) {
 }
 function pontoFrente(d) { const v = new THREE.Vector3(); camera.getWorldDirection(v); return camera.position.clone().addScaledVector(v, d); }
 let passoAcum = 0;
+// modo pedestre: balanço de cabeça, passos na brita sincronizados com o passo e colisão com bases, cercas e estruturas
+let baseY = null, faseBob = 0, ampBob = 0;
+const rayCol = new THREE.Raycaster(); rayCol.layers.enableAll();
+let colisores = null;
+function colide(orig, dir, dist) {
+  if (!colisores) colisores = objetos.filter((o) => o.isMesh);
+  const d = dir.clone().normalize();
+  for (const h of [0.45, 1.15]) {
+    rayCol.set(new THREE.Vector3(orig.x, baseY - OLHO + h, orig.z), d); rayCol.far = dist + 0.35;
+    const hit = rayCol.intersectObjects(colisores.filter((o) => o.visible && (o.userData.peca || o).visible), false)[0];
+    if (hit) return true;
+  }
+  return bloqueioNR10?.(orig, dir, dist) || false;
+}
 function atualizaCaminhada(dt) {
-  const vel = (teclas.ShiftLeft || teclas.ShiftRight ? 4.2 : 1.6) * dt;
-  let andou = 0;
-  if (teclas.KeyW) { walk.moveForward(vel); andou = vel; }
-  if (teclas.KeyS) { walk.moveForward(-vel); andou = vel; }
-  if (teclas.KeyA) { walk.moveRight(-vel); andou = vel; }
-  if (teclas.KeyD) { walk.moveRight(vel); andou = vel; }
+  const correr = teclas.ShiftLeft || teclas.ShiftRight, vel = (correr ? 4.2 : 1.6) * dt;
   const p = camera.position;
-  const piso = pontoNoChao(p.x, p.z, p.y + 0.6);   // degraus de até 0,6 m
-  const alvo = (piso ?? (p.y - OLHO)) + OLHO;
-  if (p.y > alvo + 0.02) { velY -= 9.8 * dt; p.y = Math.max(alvo, p.y + velY * dt); } else { velY = 0; p.y = THREE.MathUtils.lerp(p.y, alvo, 0.35); }
-  if (andou) { passoAcum += andou; if (passoAcum > (teclas.ShiftLeft ? 0.9 : 0.7)) { passoAcum = 0; tocaPasso(); } }
+  if (baseY === null) baseY = p.y;
+  const antes = p.clone();
+  if (teclas.KeyW) walk.moveForward(vel); if (teclas.KeyS) walk.moveForward(-vel);
+  if (teclas.KeyA) walk.moveRight(-vel); if (teclas.KeyD) walk.moveRight(vel);
+  const mov = p.clone().sub(antes); mov.y = 0; const d = mov.length();
+  if (d > 1e-5 && colide(antes, mov, d)) {          // bateu: tenta deslizar ao longo do obstáculo
+    p.x = antes.x; p.z = antes.z;
+    if (Math.abs(mov.x) > 1e-5 && !colide(antes, new THREE.Vector3(mov.x, 0, 0), Math.abs(mov.x))) p.x += mov.x;
+    if (Math.abs(mov.z) > 1e-5 && !colide(p, new THREE.Vector3(0, 0, mov.z), Math.abs(mov.z))) p.z += mov.z;
+  }
+  const andou = Math.hypot(p.x - antes.x, p.z - antes.z);
+  const piso = pontoNoChao(p.x, p.z, baseY - OLHO + 0.6);           // degraus de até 0,6 m
+  const alvo = (piso ?? (baseY - OLHO)) + OLHO;
+  if (baseY > alvo + 0.02) { velY -= 9.8 * dt; baseY = Math.max(alvo, baseY + velY * dt); } else { velY = 0; baseY = THREE.MathUtils.lerp(baseY, alvo, 0.35); }
+  // balanço da cabeça (head bobbing) e passos: 1 passo a cada meio ciclo
+  const passada = correr ? 0.95 : 0.7;
+  ampBob = THREE.MathUtils.lerp(ampBob, andou > 1e-4 ? (correr ? 0.055 : 0.032) : 0, 0.15);
+  const f0 = Math.floor(faseBob / Math.PI);
+  faseBob += (andou / passada) * Math.PI;
+  if (Math.floor(faseBob / Math.PI) !== f0) tocaPasso(correr);
+  p.y = baseY + ampBob * (Math.abs(Math.sin(faseBob)) - 0.5);
 }
 
 // ---------------------------------------------------------------- vistas
@@ -639,12 +667,24 @@ function montaAudioHum() {
     humSons.push(s); if (audioLigado) s.play();
   }
 }
-function tocaPasso() {
-  if (!audioLigado || !buffers) return;
-  const s = new THREE.Audio(listener);
-  if (buffers.passo) { s.setBuffer(buffers.passo); s.offset = Math.random() * Math.max(0, buffers.passo.duration - 0.4); s.duration = 0.35; }
-  else s.setBuffer(buffers.passoProc);
-  s.setVolume(0.45 + Math.random() * 0.2); s.setPlaybackRate(0.9 + Math.random() * 0.2); s.play();
+const passosBrita = [];
+function passoBrita() {     // pedra britada: ~70 grãos estalando em 140 ms + batida grave do calcanhar
+  const ctx = listener.context, sr = ctx.sampleRate, n = Math.floor(sr * 0.22), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
+  const ru = new Float32Array(n);
+  for (let k = 0; k < 70; k++) { const t0 = Math.floor(sr * (0.005 + Math.random() * 0.14 * Math.pow(Math.random(), 0.6))), a = 0.3 + Math.random();
+    for (let i = 0; i < 90 && t0 + i < n; i++) ru[t0 + i] += (Math.random() * 2 - 1) * a * Math.exp(-i / 18); }
+  const bp = passaFaixa(ru, sr, 2600, 0.8);
+  for (let i = 0; i < n; i++) { const t = i / sr; d[i] = bp[i] * 1.6 + Math.sin(2 * Math.PI * 75 * t) * Math.exp(-t / 0.025) * 0.6; }
+  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i])); for (let i = 0; i < n; i++) d[i] *= 0.9 / mx;
+  return b;
+}
+function tocaPasso(correr = false) {
+  if (!audioLigado) return;
+  try {
+    if (passosBrita.length < 6) passosBrita.push(passoBrita());
+    const s = new THREE.Audio(listener); s.setBuffer(passosBrita[Math.floor(Math.random() * passosBrita.length)]);
+    s.setVolume((correr ? 0.6 : 0.42) + Math.random() * 0.12); s.setPlaybackRate((correr ? 1.08 : 0.95) + Math.random() * 0.1); s.play();
+  } catch (e) { /* sem áudio */ }
 }
 // sons de fundo conforme dia/noite: dia = vento; noite = só passos e zumbido dos equipamentos (coruja retirada a pedido)
 function atualizaAmbiente() {
@@ -667,6 +707,7 @@ $('btProps').addEventListener('click', () => { $('painelProps').classList.toggle
 $('btGrama').addEventListener('click', () => { if (grama) { grama.visible = !grama.visible; $('btGrama').classList.toggle('ativo', grama.visible); } });
 $('btTela').addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch?.(() => status('Tela cheia bloqueada neste navegador')));
 document.querySelectorAll('.fechar').forEach((b) => b.addEventListener('click', () => {
+  if (!b.dataset.fecha) return;
   $(b.dataset.fecha).classList.add('oculto'); ({ painelCamadas: $('btCamadas'), painelProps: $('btProps') })[b.dataset.fecha]?.classList.remove('ativo'); }));
 $('btGrama').classList.add('ativo');
 
@@ -1192,7 +1233,7 @@ function topologia(st = estadoAtual(), linha = linhaRemota) {
   for (const e of Object.values(ELEM)) if (e.terraNo && st[e.id].t) terra.add(raiz(e.terraNo));
   const estadoNo = (n) => { const c = raiz(n); return terra.has(c) ? (energ.has(c) ? 'CURTO' : 'ATERRADO') : energ.has(c) ? 'ENERGIZADO' : 'DESENERGIZADO'; };
   let curto = false; for (const c of terra) if (energ.has(c)) curto = true;
-  return { nos, estadoNo, curto, mesmo: (a, b) => raiz(a) === raiz(b) };
+  return { nos, estadoNo, curto, raiz, mesmo: (a, b) => raiz(a) === raiz(b) };
 }
 let TOPO = topologia();
 const ENERG = (n) => TOPO.estadoNo(n);
@@ -1318,7 +1359,7 @@ async function operar(id, acao) {
   if ((acao === 'abrir') === !e.fechado) return true;               // já está na posição
   if (ocupado) { alerta('Aguarde: há uma manobra em andamento.', 'info'); return false; }
   const v = valida(id, acao);
-  if (!v.ok) { alerta(v.msg, v.tipo === 'carga' ? 'aviso' : 'erro'); bip(); registraEvento(`BLOQUEIO ${id} (${acao}): ${v.msg}`); return false; }
+  if (!v.ok) { alerta(v.msg, v.tipo === 'carga' ? 'aviso' : 'erro'); bip(); registraEvento(`${id} (${acao}) bloqueado: ${v.msg}`, 'BLOQUEIO'); return false; }
   ocupado = true; selecionaVao(e.vao, false);
   try {
     if (e.tipo === 'DJ') await manobraDJ(e, acao);
@@ -1412,7 +1453,11 @@ function montaSomTR(tr, onde) {
   [...oscs, ru, o60].forEach((o) => o.start());
   const pa = new THREE.PositionalAudio(listener); pa.setNodeSource(saida); pa.setRefDistance(4); pa.setRolloffFactor(1.3); pa.setMaxDistance(120);
   const alvo = new THREE.Object3D(); alvo.position.copy(onde); scene.add(alvo); alvo.add(pa);
-  const s = { tr, saida, hum, inr, pa, ligado: false };
+  // ventilação forçada: ruído de pás + tom de 47 Hz
+  const vent = ctx.createGain(); vent.gain.value = 0; vent.connect(saida);
+  const bpv = ctx.createBiquadFilter(); bpv.type = 'bandpass'; bpv.frequency.value = 380; bpv.Q.value = 0.7; ru.connect(bpv).connect(vent);
+  const ov = ctx.createOscillator(); ov.frequency.value = 47; const kv = ctx.createGain(); kv.gain.value = 0.25; ov.connect(kv).connect(vent); ov.start();
+  const s = { tr, saida, hum, inr, pa, vent, ligado: false };
   somTR.set(tr, s); return s;
 }
 function atualizaSomTR(inicial = false) {
@@ -1506,7 +1551,7 @@ function realceNo(no) {
     const lista = [];
     for (const c of condutores) if (c.no === no) for (const m of c.malhas) {
       const r = new THREE.Mesh(m.geometry, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
-      r.raycast = () => {}; r.scale.setScalar(1.0); m.add(r); lista.push(r);
+      r.raycast = () => {}; r.userData.realce = true; m.add(r); lista.push(r);
     }
     realces.set(no, lista);
   }
@@ -1522,7 +1567,7 @@ renderer.domElement.addEventListener('pointermove', (ev) => {
   mouse.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1); ray.setFromCamera(mouse, camera);
   const h = ray.intersectObjects(malhasCond, false)[0];
   const no = h ? h.object.userData.no : null;
-  if (no !== noHover) { noHover = no; realceNo(no); }
+  if (no !== noHover) { noHover = no; if (!termo) realceNo(no); }
   if (!no) { tip.classList.add('oculto'); return; }
   const est = TOPO.estadoNo(no);
   tip.innerHTML = `<b>${nomeNo(no)}</b><span class="${est.toLowerCase()}">${est}</span>`;
@@ -1534,7 +1579,7 @@ function iniciaSim() {
   for (const e of Object.values(ELEM)) e.rot?.parent?.remove(e.rot);
   for (const t of TRAFOS) { t.rot?.parent?.remove(t.rot); t.rot = null; }
   realces.forEach((l) => l.forEach((m) => m.parent?.remove(m))); realces.clear(); noHover = null;
-  iniciaElementos(); condutores.length = 0; malhasCond.length = 0; ocupado = false; esperas.length = 0;
+  iniciaElementos(); condutores.length = 0; malhasCond.length = 0; ocupado = false; esperas.length = 0; quentes.length = 0; defeitos.clear(); colisores = null;
 }
 function preparaSimulador() {
   // polos animados e peças por equipamento
@@ -1567,16 +1612,20 @@ function preparaSimulador() {
   recalcula(true);
   renderPainel();
 }
+let recalculando = false;
 function recalcula(inicial = false) {
   TOPO = topologia();
-  atualizaSomTR(inicial); atualizaUI();
-  if (noHover) realceNo(noHover);
+  calculaCargas();
+  atualizaSomTR(inicial); atualizaSomVent(); atualizaUI();
+  if (noHover && !termo) realceNo(noHover);
+  if (!recalculando) { recalculando = true; try { confereDefeitos(); verificaCenario(); } finally { recalculando = false; } }
+  renderScada(); if (termo) aplicaTermo();
 }
 function atualizaUI() { atualizaEtiquetas(); renderPainel(); }
 
 // ---------------------------------------------------------------- registro simples de eventos (o SOE completo vem na Etapa 2)
 const eventos = [];
-function registraEvento(txt) { const h = new Date().toLocaleTimeString('pt-BR'); eventos.push(`[${h}] ${txt}`); if (eventos.length > 300) eventos.shift(); }
+function registraEvento(txt, tipo = 'MANOBRA') { const h = new Date().toLocaleTimeString('pt-BR'); eventos.push({ h, tipo, txt, toString() { return `[${h}] ${tipo} ${txt}`; } }); if (eventos.length > 500) eventos.shift(); }
 
 // ---------------------------------------------------------------- avisos na tela
 let timerAlerta = null;
@@ -1643,7 +1692,418 @@ $('btManobra').addEventListener('click', () => {
 $('btEtiquetas').addEventListener('click', () => { etiquetasOn = !etiquetasOn; $('btEtiquetas').classList.toggle('ativo', etiquetasOn); contEtq = 11; cullEtiquetas(); });
 $('btEtiquetas').classList.add('ativo');
 
-window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+
+// ================================================================ ETAPA 2 – SCADA / telemetria / SOE / cenários / trip / termografia
+// Telemetria SIMULADA (valores coerentes, não medidos): cargas típicas por alimentador, fp 0,92, TR de 20 MVA
+// (unifilar CLA-EL-086). A temperatura do óleo evolui com constante de tempo acelerada (~30 s) para treino.
+const S_NOM_TR = 20, KV_AT_N = 69.0, KV_MT_N = 23.1, FP = 0.92, BC_MVAR = 3.6, TSA_MVA = 0.075;
+const CARGAS = { AL21: 3.4, AL22: 2.9, AL23: 0, AL24: 0, RL03: 2.6, RL04: 2.3, RL05: 2.7, RL06: 3.1 };   // MVA
+const NOME_ALIM = { AL21: 'CLA21', AL22: 'CLA22', AL23: 'CLA23', AL24: 'CLA24', RL03: 'CLA14', RL04: 'CLA13', RL05: 'CLA12', RL06: 'CLA11', RL07: 'BC1' };
+const DJ_ALIM = { AL21: 'RL-02', AL22: 'RL-01', AL23: 'AF-02', AL24: 'AF-01', RL03: 'RL-03', RL04: 'RL-04', RL05: 'RL-05', RL06: 'RL-06', RL07: 'RL-07' };
+const tele = { tr: { 'TR-1': { S: 0, I69: 0, I23: 0, T: 40, vent: false, h: 'TR02H', x: 'TR02X' }, 'TR-2': { S: 0, I69: 0, I23: 0, T: 40, vent: false, h: 'TR01H', x: 'TR01X' } }, alim: {}, lt: 0 };
+const IAT = (s) => (s * 1000) / (Math.sqrt(3) * KV_AT_N), IMT = (s) => (s * 1000) / (Math.sqrt(3) * KV_MT_N);
+function trDoNo(n) { return TOPO.mesmo(n, 'TR01X') ? 'TR-2' : TOPO.mesmo(n, 'TR02X') ? 'TR-1' : null; }
+function calculaCargas() {
+  const acc = { 'TR-1': { P: 0, Q: 0 }, 'TR-2': { P: 0, Q: 0 } };
+  for (const n of Object.keys(NOME_ALIM)) {
+    const en = TOPO.estadoNo(n) === 'ENERGIZADO', tr = en ? trDoNo(n) : null;
+    let s = 0, p = 0, q = 0;
+    if (en && n === 'RL07') { q = -BC_MVAR; s = BC_MVAR; }
+    else if (en) { s = CARGAS[n] || 0; p = s * FP; q = s * Math.sqrt(1 - FP * FP); }
+    tele.alim[n] = { en, I: IMT(s), tr };
+    if (tr) { acc[tr].P += p; acc[tr].Q += q; }
+  }
+  if (TOPO.estadoNo('BP1') === 'ENERGIZADO') { const tr = trDoNo('BP1'); if (tr) { acc[tr].P += TSA_MVA * 0.9; acc[tr].Q += TSA_MVA * 0.43; } }
+  let sAT = 0;
+  for (const [k, t] of Object.entries(tele.tr)) {
+    const en = TOPO.estadoNo(t.h) === 'ENERGIZADO';
+    t.S = en ? Math.hypot(acc[k].P, acc[k].Q) + 0.06 : 0;          // + corrente de magnetização (~0,3 %)
+    t.I23 = en ? IMT(t.S - 0.06) : 0; t.I69 = en ? IAT(t.S) : 0; t.en = en; sAT += t.S;
+  }
+  tele.lt = TOPO.estadoNo('LINHA') === 'ENERGIZADO' && TOPO.mesmo('LINHA', 'B69') ? IAT(sAT) : 0;
+}
+function atualizaTemperaturas(dt) {
+  for (const t of Object.values(tele.tr)) {
+    const carga = t.S / S_NOM_TR;
+    let alvo = t.en ? 30 + 52 * Math.pow(Math.max(0, carga), 1.6) : 25;
+    if (t.vent) alvo -= 7;
+    t.T += (alvo - t.T) * Math.min(1, dt / 30);
+    const antes = t.vent;
+    if (!t.vent && t.T > 65) t.vent = true; else if (t.vent && t.T < 58) t.vent = false;
+    if (antes !== t.vent) { registraEvento(`${t === tele.tr['TR-1'] ? 'TR-1' : 'TR-2'}: ventilação forçada ${t.vent ? 'LIGADA' : 'DESLIGADA'} (óleo ${t.T.toFixed(0)} °C)`, 'ALARME'); atualizaSomVent(); }
+  }
+}
+function atualizaSomVent() {
+  for (const [k, t] of Object.entries(tele.tr)) { const s = somTR.get(k); if (!s?.vent) continue;
+    s.vent.gain.setTargetAtTime(audioLigado && t.vent && t.en ? 0.5 : 0, listener.context.currentTime, 0.6); }
+}
+const fmt = (v, d = 0) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const ruidoTele = () => 1 + (Math.random() - 0.5) * 0.006;
+
+// ---------------------------------------------------------------- SCADA: unifilar SVG interativo
+const COR_NO = { ENERGIZADO: '#ff3b30', DESENERGIZADO: '#2ecc71', ATERRADO: '#ffd400', CURTO: '#ff00ff' };
+let scadaAba = 'unifilar';
+function svgUnifilar() {
+  const o = [];
+  const cor = (n) => COR_NO[TOPO.estadoNo(n)] || '#888';
+  const L = (x1, y1, x2, y2, n, w = 2.4) => o.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${cor(n)}" stroke-width="${w}" data-no="${n}"/>`);
+  const T = (x, y, t, a = 'middle', c = 'rotulo') => o.push(`<text x="${x}" y="${y}" text-anchor="${a}" class="${c}">${t}</text>`);
+  const sel = (id) => ELEM[id] && ELEM[id].vao === vaoSel ? ' sel' : '';
+  const SW = (x, y, id, h = false) => {                      // seccionadora (14 px), centro (x,y)
+    const e = ELEM[id]; if (!e) return;
+    const c = eqEnergizado(e) ? '#ff3b30' : '#2ecc71', mv = e.mov ? ' mov' : '';
+    const [a, b] = h ? [[x - 7, y], [x + 7, y]] : [[x, y - 7], [x, y + 7]];
+    const lam = e.fechado ? `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="2.6"/>`
+      : h ? `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0] - 2}" y2="${b[1] - 9}" stroke="${c}" stroke-width="2.6"/>` : `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0] + 9}" y2="${b[1] - 2}" stroke="${c}" stroke-width="2.6"/>`;
+    let t = '';
+    if (e.terraNo) { const ec = e.terra ? '#ffd400' : '#667'; t = `<g stroke="${ec}" stroke-width="1.6"><line x1="${x - 16}" y1="${y + 5}" x2="${x - 9}" y2="${y + 5}"/><line x1="${x - 18}" y1="${y + 8}" x2="${x - 18}" y2="${y + 2}"/><line x1="${x - 21}" y1="${y + 7}" x2="${x - 21}" y2="${y + 3}"/></g>`; }
+    o.push(`<g class="eq${sel(id)}${mv}" data-id="${id}"><rect x="${x - 10}" y="${y - 10}" width="20" height="20" fill="transparent"/><circle cx="${a[0]}" cy="${a[1]}" r="1.8" fill="${c}"/>${lam}${t}</g>`);
+  };
+  const DJ = (x, y, id) => {
+    const e = ELEM[id]; if (!e) return;
+    const f = e.fechado ? '#e02a2a' : '#1e9e3a', mv = e.mov ? ' mov' : '';
+    o.push(`<g class="eq dj${sel(id)}${mv}" data-id="${id}"><rect x="${x - 7}" y="${y - 7}" width="14" height="14" fill="${f}" stroke="#fff" stroke-width="1"/></g>`);
+  };
+  const TRS = (x, y, nome, h, xn) => {
+    o.push(`<circle cx="${x}" cy="${y - 8}" r="11" fill="none" stroke="${cor(h)}" stroke-width="2.2"/><circle cx="${x}" cy="${y + 8}" r="11" fill="none" stroke="${cor(xn)}" stroke-width="2.2"/>`);
+    const t = tele.tr[nome];
+    T(x + 18, y - 14, `${nome} · ${S_NOM_TR} MVA`, 'start', 'tit');
+    T(x + 18, y - 2, t.en ? `69,0 kV · ${fmt(t.I69 * ruidoTele())} A` : '0,0 kV · 0 A', 'start');
+    T(x + 18, y + 10, t.en ? `23,1 kV · ${fmt(t.I23 * ruidoTele())} A · ${fmt(t.S, 1)} MVA` : '0,0 kV · 0 A', 'start');
+    T(x + 18, y + 22, `Óleo ${fmt(t.T, 1)} °C · Vent. ${t.vent ? 'LIGADA' : 'desl.'}`, 'start', t.T > 65 ? 'quente' : 'rotulo');
+  };
+  // ---- 69 kV
+  const yB = 170;
+  T(450, 14, `LT 69 kV · ${TOPO.estadoNo('LINHA') === 'ENERGIZADO' ? '69,0 kV' : '0,0 kV'} · ${fmt(tele.lt * ruidoTele())} A`, 'middle', 'tit');
+  L(450, 20, 450, 33, 'LINHA'); SW(450, 40, 'SL-02'); L(450, 47, 450, 73, 'BL_A'); DJ(450, 80, 'DJ-02'); L(450, 87, 450, 113, 'BL_B'); SW(450, 120, 'SC-04'); L(450, 127, 450, yB, 'B69');
+  L(450, 26, 492, 26, 'LINHA'); L(492, 26, 492, 93, 'LINHA'); SW(492, 100, 'SC-05'); L(492, 107, 492, yB, 'B69');
+  T(462, 43, 'SL-02', 'start', 'id'); T(462, 83, 'DJ-02', 'start', 'id'); T(462, 123, 'SC-04', 'start', 'id'); T(500, 103, 'SC-05', 'start', 'id');
+  L(150, yB, 800, yB, 'B69', 4); T(152, yB - 6, `Barra 69 kV · ${TOPO.estadoNo('B69') === 'ENERGIZADO' ? '69,0' : '0,0'} kV`, 'start', 'tit');
+  // TR-2 (norte)
+  const x2 = 250;
+  L(x2, yB, x2, 193, 'B69'); SW(x2, 200, 'SC-01'); L(x2, 207, x2, 233, 'T1_B'); DJ(x2, 240, 'DJ-01'); L(x2, 247, x2, 273, 'T1_A'); SW(x2, 280, 'SL-01'); L(x2, 287, x2, 312, 'TR01H');
+  L(x2, yB, 292, yB, 'B69'); L(292, yB, 292, 233, 'B69'); SW(292, 240, 'SC-02'); L(292, 247, 292, 302, 'TR01H'); L(292, 302, x2, 302, 'TR01H');
+  T(x2 - 12, 203, 'SC-01', 'end', 'id'); T(x2 - 12, 243, 'DJ-01', 'end', 'id'); T(x2 - 24, 283, 'SL-01', 'end', 'id'); T(300, 243, 'SC-02', 'start', 'id');
+  TRS(x2, 330, 'TR-2', 'TR01H', 'TR01X');
+  // TR-1 (sul)
+  const x1 = 700;
+  L(x1, yB, x1, 213, 'B69'); SW(x1, 220, 'SC-03'); L(x1, 227, x1, 312, 'TR02H'); T(x1 - 12, 223, 'SC-03', 'end', 'id');
+  TRS(x1, 330, 'TR-1', 'TR02H', 'TR02X');
+  // ---- 23,1 kV
+  const yP = 455, yT = 545;
+  const MTtr = (x, xb, R, D, Lc, BY, nx, a, b, bp, bt) => {
+    L(x, 349, x, 378, nx); SW(x, 385, R); L(x, 392, x, 398, a); DJ(x, 405, D); L(x, 412, x, 418, b); SW(x, 425, Lc); L(x, 432, x, yP, bp);
+    T(x + 12, 408, D, 'start', 'id');
+    L(x, 372, xb, 372, nx); L(xb, 372, xb, 493, nx); SW(xb, 500, BY); L(xb, 507, xb, yT, bt); T(xb - 10, 503, BY.replace('CHT-', ''), 'end', 'id');
+  };
+  MTtr(x2, 215, 'CHMT-GTR1-R', 'DG-02', 'CHMT-GTR1-L', 'CHT-GTR1', 'TR01X', 'G1A', 'G1B', 'BP1', 'BT1');
+  MTtr(x1, 740, 'CHMT-GTR2-R', 'DG-05', 'CHMT-GTR2-L', 'CHT-GTR2', 'TR02X', 'G2A', 'G2B', 'BP2', 'BT2');
+  L(30, yP, 400, yP, 'BP1', 4); L(500, yP, 870, yP, 'BP2', 4); L(30, yT, 400, yT, 'BT1', 4); L(500, yT, 870, yT, 'BT2', 4);
+  const kv = (n) => (TOPO.estadoNo(n) === 'ENERGIZADO' ? '23,1' : '0,0');
+  T(32, yP - 6, `P1 · ${kv('BP1')} kV`, 'start', 'tit'); T(868, yP - 6, `P2 · ${kv('BP2')} kV`, 'end', 'tit');
+  T(32, yT + 14, `T1 · ${kv('BT1')} kV`, 'start', 'tit'); T(868, yT + 14, `T2 · ${kv('BT2')} kV`, 'end', 'tit');
+  // interbarras e seccionamento da barra T
+  L(400, yP, 403, yP, 'BP1'); SW(410, yP, 'CHMT-IB-R', true); L(417, yP, 435, yP, 'IBA'); DJ(442, yP, 'DG-03'); L(449, yP, 467, yP, 'IBB'); SW(474, yP, 'CHMT-IB-L', true); L(481, yP, 500, yP, 'BP2');
+  T(450, yP + 22, 'IB · DG-03', 'middle', 'id');
+  L(400, yT, 443, yT, 'BT1'); SW(450, yT, 'CHT-IB', true); L(457, yT, 500, yT, 'BT2'); T(450, yT - 10, 'CHT-IB', 'middle', 'id');
+  // alimentadores da seção 1 (com chaves e by-pass)
+  const AL = (x, al) => {
+    const dj = DJ_ALIM[al], a = tele.alim[al] || { I: 0 };
+    L(x, yP, x, 463, 'BP1'); SW(x, 470, `CHMT-${al}-R`); L(x, 477, x, 481, `${al}A`); DJ(x, 488, dj); L(x, 495, x, 499, `${al}B`); SW(x, 506, `CHMT-${al}-L`); L(x, 513, x, 575, al);
+    o.push(`<polygon points="${x - 5},${575} ${x + 5},${575} ${x},${584}" fill="${cor(al)}"/>`);
+    L(x, 522, x + 12, 522, al); L(x + 12, 522, x + 12, 528, al); SW(x + 12, 533, `CHT-${al}`); L(x + 12, 540, x + 12, yT, 'BT1');
+    T(x, 597, NOME_ALIM[al], 'middle', 'tit'); T(x, 608, CARGAS[al] ? `${fmt(a.I * ruidoTele())} A` : 'futuro', 'middle');
+  };
+  AL(50, 'AL24'); AL(95, 'AL23'); AL(140, 'AL22'); AL(180, 'AL21');
+  // TSA
+  L(300, yP, 300, 485, 'BP1'); o.push(`<circle cx="300" cy="492" r="7" fill="none" stroke="${cor('BP1')}" stroke-width="2"/>`); T(300, 512, 'TSA', 'middle', 'id');
+  // transferência seção 1 (GT2) e seção 2 (DG-04)
+  L(345, yP, 345, 463, 'BP1'); SW(345, 470, 'CHMT-GT2-R'); L(345, 477, 345, 481, 'GT2A'); DJ(345, 488, 'DG-01'); L(345, 495, 345, 499, 'GT2B'); SW(345, 506, 'CHMT-GT2-L'); L(345, 513, 345, yT, 'BT1');
+  T(357, 491, 'TRANSF · DG-01', 'start', 'id');
+  L(650, yP, 650, 481, 'BP2'); DJ(650, 488, 'DG-04'); L(650, 495, 650, yT, 'BT2'); T(662, 491, 'TRANSF · DG-04', 'start', 'id');
+  // alimentadores da seção 2 (só o DJ está no modelo)
+  const RL = (x, n) => {
+    const dj = DJ_ALIM[n], a = tele.alim[n] || { I: 0 };
+    L(x, yP, x, 481, 'BP2'); DJ(x, 488, dj); L(x, 495, x, 575, n);
+    o.push(`<polygon points="${x - 5},${575} ${x + 5},${575} ${x},${584}" fill="${cor(n)}"/>`);
+    T(x, 597, NOME_ALIM[n], 'middle', 'tit'); T(x, 608, `${fmt(a.I * ruidoTele())} A`, 'middle');
+  };
+  RL(530, 'RL03'); RL(570, 'RL04'); RL(610, 'RL05'); RL(790, 'RL06'); RL(835, 'RL07');
+  return `<svg viewBox="0 0 900 615" class="unifilar">${o.join('')}</svg>`;
+}
+const CORES_SOE = { MANOBRA: '#8fd3ff', BLOQUEIO: '#ffb347', 'PROTEÇÃO': '#ff6b6b', ALARME: '#ffd84d', SISTEMA: '#b7c3cf', 'CENÁRIO': '#9be59b', 'NR-10': '#ff8cf0' };
+function renderScada() {
+  const p = $('corpoScada'); if (!p || $('painelScada').classList.contains('oculto') || $('painelScada').classList.contains('recolhido')) return;
+  if (scadaAba === 'unifilar') p.innerHTML = svgUnifilar() + '<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · <b style="color:#e02a2a">■</b> DJ fechado <b style="color:#1e9e3a">■</b> DJ aberto · clique num DJ ou chave para manobrar</p>';
+  else p.innerHTML = `<div class="soe">${eventos.slice().reverse().map((e) => `<div><span class="h">${e.h}</span><span class="t" style="color:${CORES_SOE[e.tipo] || '#ccc'}">${e.tipo}</span>${e.txt}</div>`).join('') || '<p class="leg">Sem eventos.</p>'}</div>`;
+}
+$('painelScada').addEventListener('click', (ev) => {
+  const ab = ev.target.closest('[data-aba]'); if (ab) { scadaAba = ab.dataset.aba; $('painelScada').querySelectorAll('[data-aba]').forEach((b) => b.classList.toggle('ativo', b.dataset.aba === scadaAba)); renderScada(); return; }
+  if (ev.target.closest('.recolher')) { $('painelScada').classList.toggle('recolhido'); renderScada(); return; }
+  if (ev.target.closest('.fechar')) { $('painelScada').classList.add('oculto'); $('btScada').classList.remove('ativo'); return; }
+  if (ev.target.closest('.exportar')) { window.exportaRelatorio?.(); return; }
+  const g = ev.target.closest('g.eq'); if (g) { selecionaVao(ELEM[g.dataset.id].vao, false); operar(g.dataset.id, 'alternar'); }
+});
+$('btScada').addEventListener('click', () => { const on = !$('painelScada').classList.toggle('oculto'); $('btScada').classList.toggle('ativo', on); renderScada(); });
+let tScada = 0;
+
+// ---------------------------------------------------------------- falhas / trip / alarme
+const defeitos = new Map();          // nó → descrição
+let alarmeAtivo = false, alarmeSom = null, ultimoTrip = null;
+const flashTrip = { sp: null, luz: null, t: 0 };
+function preparaFlash() {
+  if (flashTrip.sp) return;
+  flashTrip.sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: texBrilho, color: 0xdfe8ff, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  flashTrip.sp.visible = false; scene.add(flashTrip.sp);
+  flashTrip.luz = new THREE.PointLight(0xbcd0ff, 0, 60, 2); scene.add(flashTrip.luz);
+}
+function animaFlash(dt) {
+  if (!flashTrip.sp || flashTrip.t <= 0) return;
+  flashTrip.t -= dt; const k = Math.max(0, flashTrip.t / 0.6), r = Math.random();
+  flashTrip.sp.visible = k > 0; flashTrip.sp.scale.setScalar(2 + 7 * k * (0.6 + 0.4 * r));
+  flashTrip.luz.intensity = k * (noite ? 300 : 900) * (0.5 + r);
+}
+function somAlarme() {
+  return bufferDe(1.2, (d, sr) => { for (let i = 0; i < d.length; i++) { const t = i / sr, ciclo = t % 0.6, f = ciclo < 0.3 ? 880 : 660;
+    d[i] = (ciclo % 0.3 < 0.25 ? 1 : 0) * (Math.sign(Math.sin(2 * Math.PI * f * t)) * 0.4 + Math.sin(2 * Math.PI * f * 2 * t) * 0.2); } });
+}
+function iniciaAlarme(msg) {
+  alarmeAtivo = true;
+  const b = $('bannerTrip'); b.querySelector('.msg').textContent = msg; b.classList.remove('oculto');
+  try { listener.context.resume(); if (!alarmeSom) { alarmeSom = new THREE.Audio(listener); alarmeSom.setBuffer(somAlarme()); alarmeSom.setLoop(true); alarmeSom.setVolume(0.35); }
+    if (!alarmeSom.isPlaying) alarmeSom.play(); } catch (e) { /* sem áudio */ }
+}
+function reconheceAlarme() {
+  if (!alarmeAtivo) return;
+  alarmeAtivo = false; if (alarmeSom?.isPlaying) alarmeSom.stop();
+  $('bannerTrip').classList.add('oculto');
+  registraEvento('Alarme reconhecido pelo operador', 'ALARME'); verificaCenario();
+}
+$('bannerTrip').querySelector('button').addEventListener('click', reconheceAlarme);
+function disparaTrip(alvo) {
+  // alvo: { nome, nos:[...], djs:[...], onde: Vector3, prot }
+  preparaFlash();
+  flashTrip.sp.position.copy(alvo.onde); flashTrip.luz.position.copy(alvo.onde); flashTrip.t = 0.6;
+  tocaEm('arco', 'trip', alvo.onde, 1, 25); tocaEm('djFecha', 'tripboom', alvo.onde, 1, 25);
+  for (const n of alvo.nos) defeitos.set(n, alvo.nome);
+  const abertos = [];
+  for (const id of alvo.djs) {
+    const e = ELEM[id]; if (!e || !e.fechado) continue;
+    e.fechado = false; abertos.push(id);
+    tocaEm('djAbre', id, e.dj3d ? new THREE.Box3().setFromObject(e.dj3d.peca).getCenter(new THREE.Vector3()) : e.pos, 1, 14);
+    if (e.dj3d) { e.dj3d.tranco = 0.3; e.dj3d.mola = true; indicadorDJ(e.dj3d); }
+  }
+  ultimoTrip = alvo;
+  registraEvento(`TRIP – ${alvo.nome}: proteção ${alvo.prot} atuou; ${abertos.join(', ') || 'DJ já aberto'} ABERTO(S)`, 'PROTEÇÃO');
+  iniciaAlarme(`TRIP · ${alvo.nome} · proteção ${alvo.prot} · ${abertos.join(', ')} aberto(s)`);
+  recalcula();
+}
+function alvoFalha(tipo) {
+  if (tipo === 'TR-1' || tipo === 'TR-2') {
+    const t = TRAFOS.find((x) => x.id === tipo);
+    return { nome: `${tipo} – alarme crítico (relé Buchholz / 63)`, nos: [t.h, t.x], djs: tipo === 'TR-2' ? ['DJ-01', 'DG-02'] : ['DG-05'], onde: t.pos.clone().setY(t.pos.y + 1.5), prot: '63 / 87T' };
+  }
+  const al = tipo, dj = DJ_ALIM[al], e = ELEM[`CHMT-${al}-L`] || ELEM[dj];
+  return { nome: `curto-circuito no alimentador ${NOME_ALIM[al]}`, nos: [al], djs: [dj], onde: e.pos.clone().setY(e.pos.y + 1), prot: '50/51' };
+}
+function confereDefeitos() {
+  // religamento sobre falta → novo trip; trecho isolado → defeito liberado para manutenção
+  for (const [n, nome] of defeitos) {
+    if (TOPO.estadoNo(n) === 'ENERGIZADO' && ultimoTrip) {
+      const djs = Object.values(ELEM).filter((e) => e.tipo === 'DJ' && e.fechado && (TOPO.mesmo(e.a, n) || TOPO.mesmo(e.b, n))).map((e) => e.id);
+      disparaTrip({ ...ultimoTrip, djs: djs.length ? djs : ultimoTrip.djs, nome: `${nome} (religamento sobre falta)` });
+      return;
+    }
+  }
+  for (const [n, nome] of [...defeitos]) {
+    const fechadosAdj = Object.values(ELEM).filter((e) => e.fechado && (e.a === n || e.b === n));
+    if (!fechadosAdj.length) { defeitos.delete(n); registraEvento(`Defeito isolado: ${nomeNo(n)} (${nome}) – liberado para inspeção`, 'PROTEÇÃO'); }
+  }
+}
+
+// ---------------------------------------------------------------- reset do estado (início dos cenários)
+function resetEstado() {
+  linhaRemota = true; defeitos.clear(); if (alarmeAtivo) { alarmeAtivo = false; alarmeSom?.isPlaying && alarmeSom.stop(); $('bannerTrip').classList.add('oculto'); }
+  for (const [id, , , , , x] of ELEMENTOS) {
+    const e = ELEM[id]; e.fechado = !x.aberta; e.terra = false; e.mov = null;
+    for (const c of e.polos) { c.t = c.alvo = e.fechado ? 0 : 1; c.arco = 0; c.arcoForca = 0;
+      const q = c.t * c.t * (3 - 2 * c.t); c.pivo.quaternion.setFromAxisAngle(c.eixo, q * c.ang);
+      if (c.terra) { c.terra.t = c.terra.alvo = 1; c.terra.pivo.quaternion.setFromAxisAngle(c.terra.eixo, c.terra.ang); } }
+    if (e.dj3d) { e.dj3d.mola = true; indicadorDJ(e.dj3d); }
+  }
+  esperas.length = 0; ocupado = false;
+  registraEvento('Estado operativo reiniciado (configuração normal)', 'SISTEMA');
+  recalcula();
+}
+
+// ---------------------------------------------------------------- cenários de treinamento
+const fe = (id) => ELEM[id].fechado;
+const alimsComCarga = () => Object.keys(CARGAS).filter((k) => CARGAS[k] > 0);
+const CENARIOS = [
+  { id: 'transf', nome: 'Cenário 1 – Transferência de carga TR-2 → TR-1',
+    desc: 'Transferir a alimentação das barras P1/P2 de 23,1 kV do TR-2 para o TR-1 sem paralelismo indevido no barramento.',
+    passos: [
+      { txt: 'Confirme o TR-1 energizado em vazio pelo 69 kV (SC-03 fechada, DG-05 aberto).', ok: () => fe('SC-03') && TOPO.estadoNo('TR02X') === 'ENERGIZADO' && !fe('DG-05') },
+      { txt: 'Abra o DG-02 (saída 23,1 kV do TR-2). As barras ficam desenergizadas.', ok: () => !fe('DG-02') },
+      { txt: 'Feche o DG-05 (saída 23,1 kV do TR-1).', ok: () => fe('DG-05') },
+      { txt: 'Confirme as barras P1 e P2 energizadas pelo TR-1.', ok: () => trDoNo('BP1') === 'TR-1' && TOPO.estadoNo('BP1') === 'ENERGIZADO' && TOPO.estadoNo('BP2') === 'ENERGIZADO' },
+    ] },
+  { id: 'loto', nome: 'Cenário 2 – Isolamento e aterramento do TR-2 (LOTO)',
+    desc: 'Liberar o TR-2 para manutenção: transferir a carga, abrir os DJ de 23,1 kV e 69 kV, abrir as seccionadoras e confirmar a lâmina de terra.',
+    passos: [
+      { txt: 'Transfira a carga para o TR-1: abra o DG-02 e feche o DG-05.', ok: () => !fe('DG-02') && fe('DG-05') },
+      { txt: 'Abra as seccionadoras CHMT-GTR1-R e CHMT-GTR1-L (23,1 kV do TR-2).', ok: () => !fe('CHMT-GTR1-R') && !fe('CHMT-GTR1-L') },
+      { txt: 'Abra o DJ-01 (69 kV do TR-2).', ok: () => !fe('DJ-01') },
+      { txt: 'Abra a SC-01 (lado barra 69 kV).', ok: () => !fe('SC-01') },
+      { txt: 'Abra a SL-01 e confirme a lâmina de terra ATERRADA.', ok: () => !fe('SL-01') && ELEM['SL-01'].terra },
+      { txt: 'Confirme o TR-2 desenergizado nos dois lados.', ok: () => TOPO.estadoNo('TR01H') !== 'ENERGIZADO' && TOPO.estadoNo('TR01X') !== 'ENERGIZADO' },
+    ] },
+  { id: 'trip', nome: 'Cenário 3 – Atuação de proteção (Trip) no TR-2',
+    desc: 'Alarme crítico no TR-2 (Buchholz): DJ-01 e DG-02 abrem sozinhos. Isole o trafo defeituoso e recomponha as barras pelo TR-1.',
+    inicio: () => setTimeout(() => cenarioAtivo?.id === 'trip' && disparaTrip(alvoFalha('TR-2')), 2500),
+    passos: [
+      { txt: 'Reconheça o alarme (botão na faixa vermelha de TRIP).', ok: () => ultimoTrip && !alarmeAtivo },
+      { txt: 'Isole o TR-2 na 23,1 kV: abra CHMT-GTR1-R e CHMT-GTR1-L.', ok: () => !fe('CHMT-GTR1-R') && !fe('CHMT-GTR1-L') },
+      { txt: 'Isole o TR-2 no 69 kV: abra a SC-01 e a SL-01.', ok: () => !fe('SC-01') && !fe('SL-01') },
+      { txt: 'Recomponha as barras pelo TR-1: feche o DG-05.', ok: () => fe('DG-05') },
+      { txt: 'Confirme todos os alimentadores em carga energizados.', ok: () => alimsComCarga().every((k) => TOPO.estadoNo(k) === 'ENERGIZADO') },
+    ] },
+];
+let cenarioAtivo = null, passoAtual = 0;
+function iniciaCenario(id) {
+  resetEstado();
+  cenarioAtivo = CENARIOS.find((c) => c.id === id); passoAtual = 0;
+  registraEvento(`${cenarioAtivo.nome} – iniciado`, 'CENÁRIO');
+  cenarioAtivo.inicio?.();
+  verificaCenario(); renderCenarios();
+}
+function verificaCenario() {
+  if (!cenarioAtivo) return;
+  let avancou = false;
+  while (passoAtual < cenarioAtivo.passos.length && cenarioAtivo.passos[passoAtual].ok()) {
+    registraEvento(`${cenarioAtivo.nome.split(' –')[0]}: passo ${passoAtual + 1} concluído`, 'CENÁRIO'); passoAtual++; avancou = true;
+  }
+  if (avancou) {
+    if (passoAtual >= cenarioAtivo.passos.length) { registraEvento(`${cenarioAtivo.nome} – CONCLUÍDO`, 'CENÁRIO'); alerta(`✔ ${cenarioAtivo.nome} concluído com sucesso.`, 'info'); }
+    tocaOk();
+  }
+  renderCenarios();
+}
+function tocaOk() { try { listener.context.resume(); const s = new THREE.Audio(listener);
+  s.setBuffer(SONS.ok || (SONS.ok = bufferDe(0.35, (d, sr) => { for (let i = 0; i < d.length; i++) { const t = i / sr, f = t < 0.12 ? 660 : 990; d[i] = Math.sin(2 * Math.PI * f * t) * Math.exp(-((t % 0.12) / 0.09)); } })));
+  s.setVolume(0.3); s.play(); } catch (e) { /* sem áudio */ } }
+function renderCenarios() {
+  const p = $('corpoCenarios'); if (!p || $('painelCenarios').classList.contains('oculto')) return;
+  let h = '';
+  if (cenarioAtivo) {
+    const fim = passoAtual >= cenarioAtivo.passos.length;
+    h += `<div class="cen ativo"><h4>${cenarioAtivo.nome}</h4><p>${cenarioAtivo.desc}</p><ol>` +
+      cenarioAtivo.passos.map((s, i) => `<li class="${i < passoAtual ? 'ok' : i === passoAtual ? 'atual' : ''}">${i < passoAtual ? '✔ ' : ''}${s.txt}</li>`).join('') +
+      `</ol>${fim ? '<p class="okfim">✔ Cenário concluído.</p>' : ''}<button data-c="sair">Encerrar cenário</button></div>`;
+  }
+  h += '<h4>Cenários guiados</h4>' + CENARIOS.map((c) => `<div class="cen"><b>${c.nome}</b><p>${c.desc}</p><button data-c="${c.id}">Iniciar</button></div>`).join('');
+  h += `<h4>Teste livre</h4><div class="cen"><label>Falha a simular <select id="selFalha">${Object.keys(DJ_ALIM).filter((k) => k !== 'RL07').map((k) => `<option value="${k}">Curto no alimentador ${NOME_ALIM[k]}</option>`).join('')}<option value="TR-2">Alarme crítico no TR-2</option><option value="TR-1">Alarme crítico no TR-1</option></select></label>
+    <button data-c="falha" class="verm">⚡ Simular Falha / Trip</button> <button data-c="reset">Reiniciar estado normal</button></div>`;
+  p.innerHTML = h;
+}
+$('painelCenarios').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.classList.contains('fechar')) { $('painelCenarios').classList.add('oculto'); $('btCenarios').classList.remove('ativo'); return; }
+  const c = b.dataset.c;
+  if (c === 'sair') { registraEvento(`${cenarioAtivo.nome} – encerrado`, 'CENÁRIO'); cenarioAtivo = null; renderCenarios(); }
+  else if (c === 'reset') { cenarioAtivo = null; resetEstado(); renderCenarios(); }
+  else if (c === 'falha') {
+    const k = $('selFalha').value, a = alvoFalha(k);
+    if (!a.nos.some((n) => TOPO.estadoNo(n) === 'ENERGIZADO')) { alerta('O trecho escolhido está desenergizado – não há falta a simular.', 'info'); return; }
+    disparaTrip(a);
+  } else if (c) iniciaCenario(c);
+});
+$('btCenarios').addEventListener('click', () => { const on = !$('painelCenarios').classList.toggle('oculto'); $('btCenarios').classList.toggle('ativo', on);
+  if (on) { $('painelProps').classList.add('oculto'); $('btProps').classList.remove('ativo'); } renderCenarios(); });
+
+// ---------------------------------------------------------------- termografia (paleta Ironbow)
+const IRONBOW = [[0, 0x0b0420], [0.15, 0x2a0a5e], [0.33, 0x7a1590], [0.5, 0xc4306a], [0.66, 0xec6a1c], [0.82, 0xf8c63a], [1, 0xffffff]];
+const _ca = new THREE.Color(), _cb = new THREE.Color();
+function corIronbow(T) {
+  const t = THREE.MathUtils.clamp((T - 20) / 70, 0, 1);
+  for (let i = 1; i < IRONBOW.length; i++) if (t <= IRONBOW[i][0]) {
+    const [t0, c0] = IRONBOW[i - 1], [t1, c1] = IRONBOW[i]; return _ca.setHex(c0).lerp(_cb.setHex(c1), (t - t0) / (t1 - t0)).clone(); }
+  return new THREE.Color(0xffffff);
+}
+function correnteNo(n) {
+  if (TOPO.estadoNo(n) !== 'ENERGIZADO') return { I: 0, In: 1, en: false };
+  const m = n.match(/^(AL\d+|RL\d+)[AB]?$/);
+  if (m) return { I: tele.alim[m[1]]?.I || 0, In: 150, en: true };
+  if (/^(LINHA|BL_|B69)/.test(n)) return { I: tele.lt, In: IAT(S_NOM_TR), en: true };
+  if (/^(T1_|TR01H)/.test(n)) return { I: tele.tr['TR-2'].I69, In: IAT(S_NOM_TR), en: true };
+  if (n === 'TR02H') return { I: tele.tr['TR-1'].I69, In: IAT(S_NOM_TR), en: true };
+  const tr = trDoNo(n); return { I: tr ? tele.tr[tr].I23 : 0, In: IMT(S_NOM_TR), en: true };
+}
+const tempNo = (n) => { const c = correnteNo(n); return c.en ? 29 + 52 * Math.pow(Math.min(1.3, c.I / c.In), 2) : 23; };
+let termo = false, salvoTermo = null, tTermo = 0;
+const matFrio = new THREE.MeshLambertMaterial({ color: 0x241a52, emissive: 0x0d0726 });
+const matsTermo = new Map();
+function matTermo(T) { const k = Math.round(T); if (!matsTermo.has(k)) matsTermo.set(k, new THREE.MeshBasicMaterial({ color: corIronbow(k), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })); return matsTermo.get(k); }
+const quentes = [];      // { malha, temp:()=>T, camadaOrig }
+function preparaQuentes() {
+  quentes.length = 0;
+  for (const t of TRAFOS) for (const peca of pecas) {
+    const nm = peca.userData.info?.nome || ''; if (!t.re.test(nm)) continue;
+    const bucha = /\.BU-/.test(nm), rad = /RAD|VENT/.test(nm);
+    peca.traverse((m) => m.isMesh && quentes.push({ malha: m, temp: () => { const tt = tele.tr[t.id]; if (!tt.en) return 23; return bucha ? tt.T + 6 : rad ? tt.T - 6 : tt.T - 2; } }));
+  }
+  for (const e of Object.values(ELEM)) {
+    if (e.tipo === 'DJ' && e.dj3d) e.dj3d.peca.traverse((m) => m.isMesh && quentes.push({ malha: m, temp: () => (e.fechado ? Math.max(tempNo(e.a), tempNo(e.b)) - 3 : 24) }));
+    for (const c of e.polos) quentes.push({ malha: c.lam, temp: () => (e.fechado ? Math.max(tempNo(e.a), tempNo(e.b)) + 2 : Math.max(tempNo(e.a), tempNo(e.b)) - 4) });
+  }
+}
+function aplicaTermo() {
+  if (!termo) return;
+  for (const q of quentes) q.malha.material = matTermo(q.temp());
+  // condutores: camada de realce na cor da temperatura
+  const nos = new Set(condutores.map((c) => c.no));
+  for (const n of nos) {
+    if (!realces.has(n)) { realceNo(n); realceNo(null); }
+    const mat = matTermo(tempNo(n));
+    realces.get(n)?.forEach((m) => { m.material = mat; m.visible = true; });
+  }
+  let max = { T: 0, nome: '' };
+  for (const [k, t] of Object.entries(tele.tr)) if (t.en && t.T + 6 > max.T) max = { T: t.T + 6, nome: `${k} – bucha` };
+  for (const n of nos) { const T = tempNo(n); if (T > max.T) max = { T, nome: nomeNo(n) }; }
+  $('legTermo').querySelector('.max').textContent = `Ponto mais quente: ${max.nome} · ${fmt(max.T, 1)} °C`;
+}
+function alternaTermo() {
+  termo = !termo;
+  $('btTermo').classList.toggle('ativo', termo); $('legTermo').classList.toggle('oculto', !termo);
+  if (termo) {
+    if (!quentes.length) preparaQuentes();
+    salvoTermo = { bg: scene.background, env: scene.environmentIntensity ?? 1, sky: sky.visible, fog: scene.fog.color.getHex(), grama: grama?.visible, mats: new Map() };
+    scene.background = new THREE.Color(0x05030c); scene.environmentIntensity = 0.15; sky.visible = false; scene.fog.color.setHex(0x05030c);
+    if (grama) grama.visible = false;
+    modelo.traverse((m) => { if (!m.isMesh || m.userData.realce) return; salvoTermo.mats.set(m, m.material); m.material = matFrio; });
+    for (const q of quentes) { q.camada = q.malha.layers.mask; q.malha.layers.set(0); }
+    aplicaTermo();
+    registraEvento('Modo termografia (FLIR) ativado', 'SISTEMA');
+  } else {
+    for (const [m, mat] of salvoTermo.mats) m.material = mat;
+    for (const q of quentes) { q.malha.layers.mask = q.camada; }
+    realces.forEach((l) => l.forEach((m) => (m.visible = false)));
+    for (const [n, l] of realces) l.forEach((m) => (m.material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 })));
+    scene.background = salvoTermo.bg; scene.environmentIntensity = salvoTermo.env; sky.visible = salvoTermo.sky; scene.fog.color.setHex(salvoTermo.fog);
+    if (grama) grama.visible = salvoTermo.grama;
+    if (noHover) realceNo(noHover);
+  }
+}
+$('btTermo').addEventListener('click', alternaTermo);
+
+// ---------------------------------------------------------------- laço da Etapa 2 (chamado a cada quadro)
+function animaEtapa2(dt) {
+  atualizaTemperaturas(dt); animaFlash(dt);
+  tScada += dt;
+  if (tScada > 0.5) { tScada = 0; renderScada(); if (termo) aplicaTermo(); }
+}
+
+window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -1667,7 +2127,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   renderer.render(scene, camera);
   css2d.render(scene, camera);

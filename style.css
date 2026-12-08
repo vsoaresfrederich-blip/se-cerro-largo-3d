@@ -134,3 +134,43 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1014; col
 .etq.sel { border-color: #4cc3ff; box-shadow: 0 0 8px rgba(76,195,255,.6); }
 .etq.tr { font-size: 12px; padding: 4px 9px; border-left-width: 5px; }
 .etq.tr b { font-size: 12.5px; } .etq.tr.en { border-left-color: #ff3b30; } .etq.tr.de { border-left-color: #2ecc71; }
+
+/* ---------- Etapa 2: SCADA, cenários, trip, termografia ---------- */
+#painelScada { position: fixed; right: 12px; bottom: 90px; width: min(900px, 62vw); max-height: calc(100vh - 170px); z-index: 18;
+  background: rgba(15,23,34,.9); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; backdrop-filter: blur(10px);
+  display: flex; flex-direction: column; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+#painelScada header { display: flex; gap: 6px; align-items: center; padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,.1); }
+#painelScada header .tit { flex: 1; font-weight: 700; font-size: 13px; }
+#painelScada header button { background: rgba(255,255,255,.07); color: #e8edf2; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; padding: 3px 9px; cursor: pointer; font: inherit; font-size: 12px; }
+#painelScada header button.ativo { background: #1f6fb2; border-color: #4cc3ff; }
+#painelScada.recolhido #corpoScada { display: none; }
+#corpoScada { overflow: auto; padding: 6px 10px 8px; }
+svg.unifilar { width: 100%; height: auto; background: #0a1018; border-radius: 6px; font-family: system-ui, sans-serif; }
+svg.unifilar .rotulo { fill: #b8c4d0; font-size: 9px; } svg.unifilar .tit { fill: #e8edf2; font-size: 9.5px; font-weight: 700; }
+svg.unifilar .id { fill: #8fa3b8; font-size: 8px; } svg.unifilar .quente { fill: #ffb347; font-size: 9px; font-weight: 700; }
+svg.unifilar g.eq { cursor: pointer; } svg.unifilar g.eq:hover rect { stroke: #4cc3ff; stroke-width: 1.5; }
+svg.unifilar g.eq.sel rect:first-child { stroke: #4cc3ff; stroke-width: 1.2; stroke-dasharray: 2 2; }
+svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg { 50% { opacity: .35; } }
+#corpoScada .leg { color: #9fb0c2; font-size: 11px; margin: 6px 0 0; }
+.soe { font: 12px/1.5 ui-monospace, Consolas, monospace; max-height: 52vh; overflow: auto; }
+.soe div { border-bottom: 1px solid rgba(255,255,255,.05); padding: 2px 0; } .soe .h { color: #8aa0b5; margin-right: 8px; }
+.soe .t { display: inline-block; min-width: 82px; font-weight: 700; margin-right: 6px; }
+#painelCenarios { width: 360px; display: flex; flex-direction: column; }
+#corpoCenarios { overflow-y: auto; padding: 10px 12px; font-size: 13px; }
+#corpoCenarios h4 { margin: 10px 0 6px; } #corpoCenarios .cen { border: 1px solid rgba(255,255,255,.1); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+#corpoCenarios .cen p { color: #9fb0c2; font-size: 12px; margin: 4px 0 6px; }
+#corpoCenarios .cen.ativo { border-color: #4cc3ff; background: rgba(31,111,178,.15); }
+#corpoCenarios ol { padding-left: 18px; margin: 6px 0; } #corpoCenarios li { margin: 4px 0; color: #9fb0c2; }
+#corpoCenarios li.ok { color: #3ddc84; } #corpoCenarios li.atual { color: #fff; font-weight: 700; }
+#corpoCenarios .okfim { color: #3ddc84; font-weight: 700; }
+#corpoCenarios button { background: rgba(255,255,255,.07); color: #e8edf2; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+#corpoCenarios button.verm { background: rgba(211,32,32,.4); border-color: #e04848; }
+#corpoCenarios select { width: 100%; margin: 4px 0 8px; background: #1b2633; color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 4px; }
+#bannerTrip { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: rgba(190,10,10,.92); color: #fff; font-weight: 800;
+  display: flex; gap: 14px; align-items: center; justify-content: center; padding: 10px; animation: piscaTrip 0.8s infinite; box-shadow: 0 4px 20px rgba(255,0,0,.5); }
+#bannerTrip button { background: #fff; color: #a00; border: 0; border-radius: 6px; padding: 6px 12px; font-weight: 800; cursor: pointer; }
+@keyframes piscaTrip { 50% { background: rgba(110,0,0,.92); } }
+#legTermo { position: fixed; left: 12px; bottom: 92px; z-index: 18; background: rgba(15,23,34,.88); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 8px; padding: 8px 10px; color: #e8edf2; font-size: 12px; width: 260px; }
+#legTermo .barra { height: 12px; border-radius: 4px; margin: 6px 0 2px; background: linear-gradient(90deg, #0b0420, #2a0a5e 15%, #7a1590 33%, #c4306a 50%, #ec6a1c 66%, #f8c63a 82%, #fff); }
+#legTermo .esc { display: flex; justify-content: space-between; color: #9fb0c2; font-size: 10.5px; } #legTermo .max { margin-top: 5px; color: #ffb347; font-weight: 700; }

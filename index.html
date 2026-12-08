@@ -44,6 +44,19 @@
     <header>Manobras · SE Cerro Largo 69 / 23,1 kV<button class="fechar" title="Fechar">×</button></header>
     <div id="corpoManobra"></div>
   </aside>
+  <aside id="painelScada" class="oculto">
+    <header><span class="tit">SCADA · SE Cerro Largo 69 / 23,1 kV</span>
+      <button data-aba="unifilar" class="ativo">Unifilar</button><button data-aba="soe">Eventos (SOE)</button>
+      <button class="exportar" title="Exportar relatório da sessão">⤓ Relatório</button>
+      <button class="recolher" title="Recolher / expandir">▁</button><button class="fechar" title="Fechar">×</button></header>
+    <div id="corpoScada"></div>
+  </aside>
+  <aside id="painelCenarios" class="painel direita oculto">
+    <header>Cenários de treinamento<button class="fechar" title="Fechar">×</button></header>
+    <div id="corpoCenarios"></div>
+  </aside>
+  <div id="bannerTrip" class="oculto"><span class="msg"></span><button>Reconhecer alarme</button></div>
+  <div id="legTermo" class="oculto"><b>Termografia (simulada)</b><div class="barra"></div><div class="esc"><span>20 °C</span><span>55 °C</span><span>90 °C</span></div><div class="max"></div></div>
   <div id="alertaOp" class="alertaOp oculto"></div>
   <div id="tipCond" class="oculto"></div>
 
@@ -74,6 +87,9 @@
     <button id="btGrama" title="Mostrar / ocultar grama"><span class="ic">🌿</span><span>Grama</span></button>
     <button id="btManobra" title="Manobras: seletor de vão AT / MT, disjuntores e chaves com intertravamento"><span class="ic">⚡</span><span>Manobras</span></button>
     <button id="btEtiquetas" title="Mostrar / ocultar as etiquetas de estado dos equipamentos"><span class="ic">🏷️</span><span>Etiquetas</span></button>
+    <button id="btScada" title="Supervisório SCADA: unifilar interativo, telemetria e registro de eventos (SOE)"><span class="ic">📟</span><span>SCADA</span></button>
+    <button id="btCenarios" title="Cenários de treinamento e simulação de falha / trip"><span class="ic">🎓</span><span>Cenários</span></button>
+    <button id="btTermo" title="Termografia (FLIR): temperatura conforme a corrente"><span class="ic">🌡️</span><span>Termografia</span></button>
     <button id="btLeve" title="Modo leve: menos sombras e efeitos, para computadores mais fracos"><span class="ic">🪶</span><span>Leve</span></button>
     <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
   </nav>
