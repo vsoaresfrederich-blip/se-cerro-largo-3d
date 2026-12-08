@@ -61,6 +61,26 @@
     <div><span class="q r"></span>Zona de risco · 69 kV 0,90 m · 23,1 kV 0,56 m</div>
     <div><span class="q c"></span>Zona controlada · 69 kV 1,90 m · 23,1 kV 1,56 m</div>
     <div><span class="q s"></span>Trecho desenergizado / aterrado (área liberada)</div></div>
+  <div id="vinheta"></div>
+  <div id="menu">
+    <div class="caixa">
+      <div class="badges"><span class="badge on">● SISTEMA ONLINE</span><span class="badge" id="badgeGl">WEBGL 3D</span></div>
+      <h1>SE CERRO LARGO 69 kV / 23,1 kV — SIMULADOR OPERATIVO 3D</h1>
+      <p class="sub">Plataforma Interativa de Treinamento e Operação de Subestações</p>
+      <div class="grade">
+        <div class="cartao sel" data-modo="livre"><span class="ic">⚡</span><b>MODO OPERAÇÃO LIVRE</b><small>Manobras individuais de chaves e disjuntores em AT (69 kV) e MT (23,1 kV), intertravamentos lógicos e supervisório SCADA em tempo real.</small><i>SELECIONADO</i></div>
+        <div class="cartao" data-modo="treino"><span class="ic">🎓</span><b>TREINAMENTO &amp; CENÁRIOS</b><small>Abre com o painel de cenários guiados: transferência de carga TR-2 → TR-1, LOTO e simulação de trip.</small><i>SELECIONADO</i></div>
+        <div class="cartao" data-modo="termo"><span class="ic">🌡️</span><b>INSPEÇÃO TERMOGRAFIA (FLIR)</b><small>Inicia com a visão termográfica Ironbow e a telemetria de temperatura ativadas.</small><i>SELECIONADO</i></div>
+        <div class="cartao" data-modo="nr10"><span class="ic">🦺</span><b>SEGURANÇA NR-10 &amp; PEDESTRE</b><small>Primeira pessoa no pátio com as zonas de risco (0,90 m / 0,56 m) e controlada (1,90 m / 1,56 m) da NR-10 visíveis.</small><i>SELECIONADO</i></div>
+      </div>
+      <div class="rodape">
+        <div class="qual"><span>Desempenho:</span><button data-qual="aaa" class="ativo">Padrão AAA</button><button data-qual="leve">Modo Leve</button></div>
+        <button id="btMusica">♫ Música menu: Ligada</button>
+        <button id="btIniciar" disabled>Carregando modelo…</button>
+      </div>
+      <p class="dica">Clique em qualquer lugar para ligar a música · W A S D no modo pedestre · Esc para sair</p>
+    </div>
+  </div>
   <div id="alertaOp" class="alertaOp oculto"></div>
   <div id="tipCond" class="oculto"></div>
 
@@ -95,6 +115,7 @@
     <button id="btCenarios" title="Cenários de treinamento e simulação de falha / trip"><span class="ic">🎓</span><span>Cenários</span></button>
     <button id="btTermo" title="Termografia (FLIR): temperatura conforme a corrente"><span class="ic">🌡️</span><span>Termografia</span></button>
     <button id="btZonas" title="Zonas NR-10 (Anexo II): risco (vermelho) e controlada (amarelo) em volta das partes energizadas"><span class="ic">🦺</span><span>Zona NR-10</span></button>
+    <button id="btMenu" title="Voltar à tela inicial"><span class="ic">🏠</span><span>Menu</span></button>
     <button id="btLeve" title="Modo leve: menos sombras e efeitos, para computadores mais fracos"><span class="ic">🪶</span><span>Leve</span></button>
     <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
   </nav>

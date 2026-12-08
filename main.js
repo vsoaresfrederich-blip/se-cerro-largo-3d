@@ -15,6 +15,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -115,6 +116,13 @@ scene.environmentIntensity = 0.85;
 // pós-processamento: bloom seletivo (só pontos de alta emissividade) + saída ACES
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
+// limita valores HDR extremos (perto das lentes à noite o buffer half-float estoura → infinito/NaN apagaria a imagem no bloom)
+composer.addPass(new ShaderPass({ uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    void main(){ vec4 c = texture2D(tDiffuse, vUv); vec3 r = c.rgb;
+      if (!(r.r == r.r) || !(r.g == r.g) || !(r.b == r.b)) r = vec3(0.0);
+      gl_FragColor = vec4(clamp(r, 0.0, 48.0), c.a); }` }));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.3, 0.85);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
@@ -284,7 +292,7 @@ function materialPBR(origem) {
   } else if (tipo === 'vidro') {
     m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.4 });
   } else if (tipo === 'porcelana') {
-    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.15, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.1 });   // porcelana/polímero vitrificado
+    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.15, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.1 });   // porcelana/vidro: reflexo especular nítido do horizonte
   } else {
     m = new THREE.MeshStandardMaterial({ name: nome, color: cor, roughness: tipo === 'pvc' ? 0.55 : 0.6, metalness: 0.05 });
   }
@@ -387,12 +395,15 @@ function montaModelo(raiz) {
   preparaChaves();
   preparaDisjuntores();
   criaGrama(caixa);
+  preparaVento();
   mesclaEstaticos();
   preparaSimulador();
+  preparaEtapa6();
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
   iniciaMedicaoFps();
+  modeloPronto = true; renderMenu();
 }
 let vistaInicialFeita = false;
 
@@ -591,6 +602,7 @@ function vista(n) {
   if (s) voa(new THREE.Vector3(...s.p), new THREE.Vector3(...s.t));
 }
 function voa(p, t) {
+  if (menuAberto) return;
   const p0 = camera.position.clone(), t0 = orbit.target.clone(); let k = 0;
   const passo = () => { k = Math.min(1, k + 0.04); const e = k * k * (3 - 2 * k);
     camera.position.lerpVectors(p0, p, e); orbit.target.lerpVectors(t0, t, e); if (k < 1) requestAnimationFrame(passo); };
@@ -753,9 +765,9 @@ function passoProcedural() {
 let buffers = null;
 async function preparaAudio() {
   if (buffers) return;
-  const [w, f, h] = await Promise.all([carregaAudio(LOCAL ? 'wind.ogg' : 'wind.mp3'), carregaAudio(LOCAL ? 'footsteps.ogg' : 'footsteps.mp3'), carregaAudio(LOCAL ? 'hum.ogg' : 'hum.mp3')]);
-  buffers = { vento: w || ruido(8), passo: f, passoProc: passoProcedural(), hum: h || humProcedural() };
-  vento = new THREE.Audio(listener); vento.setBuffer(buffers.vento); vento.setLoop(true); vento.setVolume(w ? 0.35 : 0.55);
+  const h = await carregaAudio(LOCAL ? 'hum.ogg' : 'hum.mp3');      // vento e passos agora são procedurais (Etapas 2 e 6)
+  buffers = { hum: h || humProcedural() };
+  montaAmbiente();
   montaAudioHum();
 }
 function montaAudioHum() {
@@ -789,10 +801,7 @@ function tocaPasso(correr = false) {
   } catch (e) { /* sem áudio */ }
 }
 // sons de fundo conforme dia/noite: dia = vento; noite = só passos e zumbido dos equipamentos (coruja retirada a pedido)
-function atualizaAmbiente() {
-  if (!vento) return;
-  if (audioLigado && !noite) { if (!vento.isPlaying) vento.play(); } else if (vento.isPlaying) vento.stop();
-}
+function atualizaAmbiente() { atualizaAmbienteVivo(); }
 $('btAudio').addEventListener('click', async () => {
   await listener.context.resume(); await preparaAudio();
   audioLigado = !audioLigado;
@@ -857,6 +866,7 @@ async function montaLuzes() {
 function aplicaGanho() { luzesNoite?.children.forEach((o) => { if (o.isSpotLight) o.intensity = o.userData.cd * ganho; }); }
 async function alternaNoite() {
   await montaLuzes(); if (!luzesNoite) return;
+  criaConesLuz();
   noite = !noite;
   if (noite) {
     salvoDia = { bg: scene.background, env: scene.environmentIntensity ?? 1, sky: sky.visible, hemi: hemi.intensity, sol: sol.intensity,
@@ -869,6 +879,7 @@ async function alternaNoite() {
     sol.intensity = salvoDia.sol; sol.castShadow = !leve; scene.fog.color.setHex(salvoDia.fog); renderer.toneMappingExposure = salvoDia.exp; luzesNoite.visible = false;
   }
   if (typeof atualizaAmbiente === 'function') atualizaAmbiente();
+  atualizaAmbienteVivo();
   if (noite && !audioLigado) status('Modo noite: ligue o Áudio para ouvir os passos e os equipamentos');
   $('btNoite').classList.toggle('ativo', noite);
   $('btNoite').querySelector('.ic').textContent = noite ? '🌙' : '☀️';
@@ -943,7 +954,8 @@ let leve = false;
 function aplicaLeve(on) {
   leve = on;
   renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio, PR_MAX)); composer.setPixelRatio(renderer.getPixelRatio());
-  materiaisPorcelana().forEach((m) => { m.clearcoat = on ? 0 : 0.8; });
+  materiaisPorcelana().forEach((m) => { m.clearcoat = on ? 0 : 1.0; });
+  aplicaLeveEtapa6();
   sol.castShadow = !on && !noite;
   if (grama) grama.visible = !on && $('btGrama').classList.contains('ativo');
   $('btLeve').classList.toggle('ativo', on);
@@ -1721,7 +1733,7 @@ let recalculando = false;
 function recalcula(inicial = false) {
   TOPO = topologia();
   calculaCargas();
-  atualizaSomTR(inicial); atualizaSomVent(); atualizaUI();
+  atualizaSomTR(inicial); atualizaSomVent(); atualizaUI(); atualizaLeds();
   if (noHover && !termo) realceNo(noHover);
   if (!recalculando) { recalculando = true; try { confereDefeitos(); confereAreas(); verificaCenario(); } finally { recalculando = false; } }
   atualizaZonas();
@@ -2463,7 +2475,338 @@ window.exportaRelatorio = function () {
   registraEvento('Relatório operativo e de segurança exportado', 'SISTEMA');
 };
 
-window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+// ================================================================ ETAPA 6 – ACABAMENTO CINEMATOGRÁFICO
+// ---- brisa nos cabos flexíveis (oscilação senoidal sutil no vertex shader; desligada no modo Leve)
+const ventoU = { tempo: { value: 0 }, escala: { value: 1 } };
+const matsVento = new Map();
+function materialVento(mat, amp) {
+  const k = mat.uuid + '|' + amp; if (matsVento.has(k)) return matsVento.get(k);
+  const m = mat.clone(); m.userData = { ...mat.userData };
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.tempo = ventoU.tempo; sh.uniforms.escalaVento = ventoU.escala;
+    sh.vertexShader = 'uniform float tempo; uniform float escalaVento;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float aV = ${amp.toFixed(3)} * escalaVento;
+      transformed.x += sin(tempo * 1.15 + position.x * 0.31 + position.z * 0.23) * aV;
+      transformed.z += cos(tempo * 0.93 + position.x * 0.27 - position.z * 0.19) * aV * 0.7;
+      transformed.y += sin(tempo * 1.37 + position.z * 0.41) * aV * 0.25;`);
+  };
+  m.customProgramCacheKey = () => 'vento' + amp;
+  matsVento.set(k, m); return m;
+}
+function preparaVento() {
+  for (const peca of pecas) {
+    const nm = peca.userData.info?.nome || '';
+    const amp = /^(C69-|C25-|B69-)/.test(nm) ? 0.035 : /^J-/.test(nm) ? 0.008 : 0;
+    if (!amp) continue;
+    peca.traverse((m) => { if (m.isMesh && !Array.isArray(m.material)) m.material = materialVento(m.material, amp); });
+  }
+}
+
+// ---- partículas de poeira / atmosfera (Points leve)
+let poeira = null;
+function criaPoeira() {
+  if (poeira) { scene.remove(poeira); poeira.geometry.dispose(); }
+  const N = 1400, pos = new Float32Array(N * 3), fase = new Float32Array(N), r = Math.max(raio * 0.55, 25);
+  for (let i = 0; i < N; i++) { pos[i * 3] = centro.x + (Math.random() - 0.5) * 2 * r; pos[i * 3 + 1] = 0.3 + Math.random() * 9; pos[i * 3 + 2] = centro.z + (Math.random() - 0.5) * 2 * r; fase[i] = Math.random() * 100; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('fase', new THREE.BufferAttribute(fase, 1));
+  const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { tempo: ventoU.tempo, cor: { value: new THREE.Color(0xffe2b8) }, op: { value: 0.35 }, escala: { value: innerHeight * 0.5 } },
+    vertexShader: `attribute float fase; uniform float tempo; uniform float escala; varying float vA;
+      void main(){ vec3 p = position; p.x += sin(tempo*0.13 + fase)*1.4; p.y += sin(tempo*0.21 + fase*1.7)*0.6; p.z += cos(tempo*0.11 + fase*0.7)*1.4;
+        vec4 mv = modelViewMatrix * vec4(p,1.0); gl_Position = projectionMatrix * mv; gl_PointSize = clamp(escala * 0.035 / -mv.z, 0.0, 6.0);
+        vA = 0.5 + 0.5*sin(tempo*0.7 + fase*3.0); }`,
+    fragmentShader: `uniform vec3 cor; uniform float op; varying float vA;
+      void main(){ vec2 c = gl_PointCoord - 0.5; float d = dot(c,c); if (d > 0.25) discard; gl_FragColor = vec4(cor, op * vA * (1.0 - d*4.0)); }` });
+  poeira = new THREE.Points(g, m); poeira.frustumCulled = false; poeira.name = 'Poeira'; poeira.visible = !leve; scene.add(poeira);
+}
+
+// ---- cones de luz volumétrica dos projetores (modo noite)
+const matCone = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { cor: { value: new THREE.Color(0xfff0d6) }, forca: { value: 0.11 } },
+  vertexShader: `varying float vT; varying vec3 vN; varying vec3 vV;
+    void main(){ vT = uv.y; vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform vec3 cor; uniform float forca; varying float vT; varying vec3 vN; varying vec3 vV;
+    void main(){ float borda = pow(abs(dot(normalize(vN), normalize(vV))), 1.6); float ao_longo = pow(vT, 1.8);
+      gl_FragColor = vec4(cor, forca * borda * ao_longo); }` });
+function criaConesLuz() {
+  if (!luzesNoite || luzesNoite.userData.cones) return;
+  const g = new THREE.Group(); g.name = 'Cones volumétricos';
+  for (const p of dadosLuz.projetores) {
+    const pos = new THREE.Vector3(p.p[0], p.p[1] + 0.05, -p.p[2]), dir = new THREE.Vector3(p.d[0], 0, -p.d[1]).normalize(), h = p.p[1];
+    const alvo = h > 3 ? pos.clone().addScaledVector(dir, Math.max(8, h * 3)).setY(0) : pos.clone().addScaledVector(dir, 15).setY(4);
+    const eixo = alvo.clone().sub(pos), L = Math.min(eixo.length(), 26);
+    const geo = new THREE.ConeGeometry(L * Math.tan(Math.PI / 6) * 0.85, L, 24, 1, true); geo.translate(0, -L / 2, 0);   // vértice na lente
+    const c = new THREE.Mesh(geo, matCone); c.position.copy(pos);
+    c.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), eixo.normalize()); c.raycast = () => {}; c.renderOrder = 5;
+    g.add(c);
+  }
+  luzesNoite.add(g); luzesNoite.userData.cones = g; g.visible = !leve;
+}
+
+// ---- luzes de sinalização (vermelho = fechado / verde = aberto) nos painéis locais dos equipamentos
+const leds = [];
+const matLed = { fech: new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 0.25, 0.2), toneMapped: false }), abe: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 3.5, 0.6), toneMapped: false }) };
+function criaLeds() {
+  leds.forEach((l) => l.m.parent?.remove(l.m)); leds.length = 0;
+  const geo = new THREE.SphereGeometry(0.035, 10, 8);
+  for (const e of Object.values(ELEM)) {
+    let alvo = null;
+    for (const peca of pecas) { const nm = peca.userData.info?.nome || ''; if (nm === e.id + '.CMD' || (e.tipo === 'DJ' && nm === e.id)) { alvo = peca; break; } }
+    if (!alvo) continue;
+    const b = new THREE.Box3().setFromObject(alvo), c = b.getCenter(new THREE.Vector3());
+    const m = new THREE.Mesh(geo, matLed.fech); m.raycast = () => {};
+    m.position.set(c.x, e.tipo === 'DJ' ? b.min.y + (b.max.y - b.min.y) * 0.42 : b.max.y - 0.08, b.max.z + 0.02);
+    scene.add(m); leds.push({ e, m });
+  }
+}
+function atualizaLeds() { for (const l of leds) l.m.material = l.e.fechado ? matLed.fech : matLed.abe; }
+
+// ---- micro-desgaste: manchas de óleo e marcas de rodas sob os trafos
+function texMancha() {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d'), r = rng(42);
+  for (let k = 0; k < 26; k++) { const x = 256 + (r() - 0.5) * 300, y = 256 + (r() - 0.5) * 360, rad = 20 + r() * 90, a = 0.08 + r() * 0.22;
+    const gr = g.createRadialGradient(x, y, 0, x, y, rad); gr.addColorStop(0, `rgba(18,14,8,${a})`); gr.addColorStop(0.7, `rgba(25,20,12,${a * 0.6})`); gr.addColorStop(1, 'rgba(25,20,12,0)');
+    g.fillStyle = gr; g.beginPath(); g.ellipse(x, y, rad, rad * (0.6 + r() * 0.6), r() * 3, 0, 7); g.fill(); }
+  for (let k = 0; k < 10; k++) { const x = 140 + r() * 230, y0 = 120 + r() * 120; g.strokeStyle = `rgba(15,10,5,${0.15 + r() * 0.2})`; g.lineWidth = 2 + r() * 4;
+    g.beginPath(); g.moveTo(x, y0); g.bezierCurveTo(x + (r() - 0.5) * 30, y0 + 80, x + (r() - 0.5) * 40, y0 + 160, x + (r() - 0.5) * 50, y0 + 200 + r() * 80); g.stroke(); }
+  for (const xx of [150, 362]) for (let y = 0; y < 512; y += 6) { g.fillStyle = `rgba(30,28,25,${0.08 + r() * 0.1})`; g.fillRect(xx - 22 + (y % 12 ? 0 : 3), y, 44, 3); }   // marcas de rodas
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+let manchas = [];
+function criaManchas() {
+  manchas.forEach((m) => scene.remove(m)); manchas = [];
+  const tex = texMancha();
+  for (const t of TRAFOS) {
+    const bx = new THREE.Box3();
+    for (const peca of pecas) { const nm = peca.userData.info?.nome || ''; if (t.re.test(nm) && /\.(BASE|TANQUE)$/.test(nm)) bx.union(new THREE.Box3().setFromObject(peca)); }
+    if (bx.isEmpty()) continue;
+    const c = bx.getCenter(new THREE.Vector3()), s = bx.getSize(new THREE.Vector3());
+    const y = pontoNoChao(c.x + s.x * 0.8, c.z, bx.max.y) ?? bx.min.y;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(s.x * 2.4, s.z * 1.7), new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.35, metalness: 0.0,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+    m.rotation.x = -Math.PI / 2; m.position.set(c.x, y + 0.01, c.z); m.receiveShadow = true; m.raycast = () => {}; scene.add(m); manchas.push(m);
+  }
+}
+
+// ---- vegetação esparsa (tufos secos) junto ao gradil e nas frestas das canaletas
+let tufos = null;
+function criaTufos() {
+  if (tufos) { scene.remove(tufos); tufos.geometry.dispose(); tufos = null; }
+  const pontos = [], r = rng(77);
+  for (const peca of pecas) {
+    const nm = peca.userData.info?.nome || '';
+    const gradil = /^GD-.*\.PAINEIS$/.test(nm), canal = /^C-[A-Z0-9-]+\.(PE|PD)$/.test(nm);
+    if (!gradil && !canal) continue;
+    const b = new THREE.Box3().setFromObject(peca), s = b.getSize(new THREE.Vector3()), emX = s.x >= s.z, L = Math.max(s.x, s.z), passo = gradil ? 0.7 : 1.6;
+    for (let d = 0; d < L; d += passo * (0.6 + r() * 0.8)) {
+      const lado = (r() < 0.5 ? -1 : 1) * (0.1 + r() * (gradil ? 0.5 : 0.15));
+      const x = emX ? b.min.x + d : (b.min.x + b.max.x) / 2 + lado, z = emX ? (b.min.z + b.max.z) / 2 + lado : b.min.z + d;
+      const y = pontoNoChao(x, z, b.max.y + 1); if (y == null) continue;
+      pontos.push([x, y, z]);
+    }
+  }
+  if (!pontos.length) return;
+  const q = new THREE.PlaneGeometry(0.32, 0.26, 1, 2); q.translate(0, 0.13, 0);
+  const q2 = q.clone().rotateY(Math.PI / 2), geo = mergeGeometries([q, q2]);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x9a8a4e, roughness: 1, side: THREE.DoubleSide, alphaTest: 0.5, map: (() => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'), rr = rng(5);
+    for (let k = 0; k < 26; k++) { const x = 4 + rr() * 56; g.strokeStyle = `hsl(${45 + rr() * 40},${30 + rr() * 30}%,${30 + rr() * 30}%)`; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x, 64); g.quadraticCurveTo(x + (rr() - 0.5) * 16, 32, x + (rr() - 0.5) * 22, 6 + rr() * 30); g.stroke(); }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })() });
+  tufos = new THREE.InstancedMesh(geo, mat, pontos.length);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), cor = new THREE.Color();
+  pontos.forEach(([x, y, z], i) => { const k = 0.6 + r() * 0.9; S.set(k, k * (0.7 + r() * 0.6), k); Q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28);
+    M.compose(new THREE.Vector3(x, y, z), Q, S); tufos.setMatrixAt(i, M); tufos.setColorAt(i, cor.setHSL(0.11 + r() * 0.08, 0.35, 0.55 + r() * 0.2)); });
+  tufos.receiveShadow = true; tufos.raycast = () => {}; tufos.name = 'Tufos secos'; scene.add(tufos);
+}
+
+// ---- placas metálicas "PERIGO – ALTA TENSÃO" no gradil e nas caixas de comando
+let placas = null;
+function criaPlacasPerigo() {
+  if (placas) scene.remove(placas);
+  const c = document.createElement('canvas'); c.width = 256; c.height = 192; const g = c.getContext('2d');
+  g.fillStyle = '#f4f4f0'; g.fillRect(0, 0, 256, 192); g.fillStyle = '#d61f1f'; g.fillRect(0, 0, 256, 52);
+  g.fillStyle = '#fff'; g.font = 'bold 40px Arial'; g.textAlign = 'center'; g.fillText('PERIGO', 128, 42);
+  g.fillStyle = '#111'; g.beginPath(); g.moveTo(128, 62); g.lineTo(162, 122); g.lineTo(94, 122); g.closePath(); g.fillStyle = '#ffd400'; g.fill(); g.lineWidth = 4; g.strokeStyle = '#111'; g.stroke();
+  g.fillStyle = '#111'; g.font = 'bold 34px Arial'; g.fillText('⚡', 128, 116);
+  g.font = 'bold 22px Arial'; g.fillText('ALTA TENSÃO', 128, 150); g.font = 'bold 18px Arial'; g.fillText('69 kV / 23,1 kV', 128, 176);
+  g.strokeStyle = '#999'; g.lineWidth = 6; g.strokeRect(3, 3, 250, 186);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshStandardMaterial({ map: tex, metalness: 0.35, roughness: 0.45, side: THREE.DoubleSide });
+  placas = new THREE.Group(); placas.name = 'Placas de perigo';
+  let acc = 0;
+  for (const peca of pecas) {
+    const nm = peca.userData.info?.nome || '';
+    if (/^GD-.*\.PAINEIS$/.test(nm)) {
+      const b = new THREE.Box3().setFromObject(peca), s = b.getSize(new THREE.Vector3()), emX = s.x >= s.z, L = Math.max(s.x, s.z);
+      for (let d = 6; d < L; d += 20) { acc++;
+        const p = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.3), mat);
+        p.position.set(emX ? b.min.x + d : (b.min.x + b.max.x) / 2, b.min.y + 1.55, emX ? (b.min.z + b.max.z) / 2 : b.min.z + d);
+        p.rotation.y = emX ? 0 : Math.PI / 2; placas.add(p); }
+    } else if (/^(S[CL]-\d+|CHT-[A-Z0-9]+)\.CMD$/.test(nm)) {
+      const b = new THREE.Box3().setFromObject(peca), c2 = b.getCenter(new THREE.Vector3());
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.15), mat); p.position.set(c2.x, b.max.y - 0.15, b.max.z + 0.012); placas.add(p);
+    }
+  }
+  placas.traverse((o) => { if (o.isMesh) { o.raycast = () => {}; o.castShadow = false; } });
+  scene.add(placas);
+}
+
+// ---- som ambiente vivo: brisa (ruído rosa com LFO lento) + pássaros de dia + grilos à noite (Web Audio, procedural)
+const amb = { ok: false };
+function montaAmbiente() {
+  if (amb.ok) return; const ctx = listener.context; amb.ok = true;
+  amb.saida = ctx.createGain(); amb.saida.gain.value = 0; amb.saida.connect(ctx.destination);
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), d = nb.getChannelData(0); let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; b0 = 0.99765 * b0 + w * 0.099; b1 = 0.963 * b1 + w * 0.2965; b2 = 0.57 * b2 + w * 1.0526; d[i] = (b0 + b1 + b2 + w * 0.1848) * 0.11; }
+  const src = ctx.createBufferSource(); src.buffer = nb; src.loop = true;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 0.4;
+  amb.brisa = ctx.createGain(); amb.brisa.gain.value = 0.55;
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 0.07; const lg = ctx.createGain(); lg.gain.value = 260; lfo.connect(lg).connect(lp.frequency);
+  const lfo2 = ctx.createOscillator(); lfo2.frequency.value = 0.045; const lg2 = ctx.createGain(); lg2.gain.value = 0.25; lfo2.connect(lg2).connect(amb.brisa.gain);
+  src.connect(lp).connect(amb.brisa).connect(amb.saida); src.start(); lfo.start(); lfo2.start();
+  amb.passaros = ctx.createGain(); amb.passaros.gain.value = 0; amb.passaros.connect(amb.saida);
+  amb.grilos = ctx.createGain(); amb.grilos.gain.value = 0; amb.grilos.connect(amb.saida);
+  // grilos: trinado ~4,6 kHz pulsado
+  const og = ctx.createOscillator(); og.frequency.value = 4600; const am = ctx.createGain(); am.gain.value = 0;
+  const pul = ctx.createOscillator(); pul.type = 'square'; pul.frequency.value = 28; const pg = ctx.createGain(); pg.gain.value = 0.5; pul.connect(pg).connect(am.gain);
+  const env = ctx.createOscillator(); env.frequency.value = 0.55; const eg = ctx.createGain(); eg.gain.value = 0.5; env.connect(eg).connect(am.gain);
+  og.connect(am).connect(amb.grilos); og.start(); pul.start(); env.start();
+  const agenda = () => {                                   // pássaros: cantos curtos e distantes em intervalos aleatórios
+    setTimeout(agenda, 2500 + Math.random() * 6000);
+    if (!audioLigado || noite || menuAberto) return;
+    const t0 = ctx.currentTime + 0.05, n = 2 + Math.floor(Math.random() * 4), f0 = 2600 + Math.random() * 1800, pan = ctx.createStereoPanner(); pan.pan.value = Math.random() * 1.6 - 0.8; pan.connect(amb.passaros);
+    for (let k = 0; k < n; k++) { const o = ctx.createOscillator(), g = ctx.createGain(), ts = t0 + k * (0.11 + Math.random() * 0.06);
+      o.frequency.setValueAtTime(f0, ts); o.frequency.exponentialRampToValueAtTime(f0 * (1.25 + Math.random() * 0.4), ts + 0.06); o.frequency.exponentialRampToValueAtTime(f0 * 0.9, ts + 0.09);
+      g.gain.setValueAtTime(0, ts); g.gain.linearRampToValueAtTime(0.05, ts + 0.01); g.gain.exponentialRampToValueAtTime(0.0005, ts + 0.1);
+      o.connect(g).connect(pan); o.start(ts); o.stop(ts + 0.12); }
+  };
+  agenda();
+}
+function atualizaAmbienteVivo() {
+  if (!amb.ok) return; const t = listener.context.currentTime;
+  amb.saida.gain.setTargetAtTime(audioLigado && !menuAberto ? 0.5 : 0, t, 0.6);
+  amb.passaros.gain.setTargetAtTime(noite ? 0 : 1, t, 0.8);
+  amb.grilos.gain.setTargetAtTime(noite ? 0.035 : 0, t, 0.8);
+  amb.brisa.gain.setTargetAtTime(noite ? 0.32 : 0.55, t, 1);
+}
+
+function preparaEtapa6() {
+  criaPoeira(); criaLeds(); atualizaLeds(); criaManchas(); criaTufos(); criaPlacasPerigo();
+}
+function aplicaLeveEtapa6() {
+  ventoU.escala.value = leve ? 0 : 1;
+  if (poeira) poeira.visible = !leve;
+  if (luzesNoite?.userData.cones) luzesNoite.userData.cones.visible = !leve;
+}
+function animaEtapa6(dt) {
+  ventoU.tempo.value += dt;
+  if (poeira) { const u = poeira.material.uniforms; u.cor.value.setHex(noite ? 0xcfdcff : 0xffe2b8); u.op.value = noite ? 0.22 : termo ? 0 : 0.28; }
+}
+
+// ================================================================ ETAPA 5 – MENU PRINCIPAL + MÚSICA PROCEDURAL
+let menuAberto = true, menuModo = 'livre', menuQual = 'aaa', musicaOn = true, modeloPronto = false, angMenu = 0;
+const mus = { ok: false };
+const NOTA = (n) => 440 * Math.pow(2, (n - 69) / 12);       // MIDI → Hz
+const ACORDES = [                                             // Ré menor 9 → Fá maior 7 → Si♭ maior 7 → Dó sus2 (progressão lenta)
+  { baixo: 38, notas: [50, 53, 57, 60, 64] }, { baixo: 41, notas: [53, 57, 60, 64] },
+  { baixo: 46, notas: [50, 53, 57, 58] }, { baixo: 36, notas: [48, 50, 55, 60, 62] },
+];
+function montaMusica() {
+  if (mus.ok) return; const ctx = listener.context; mus.ok = true;
+  mus.master = ctx.createGain(); mus.master.gain.value = 0; mus.master.connect(ctx.destination);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1500; lp.Q.value = 0.5;
+  const rev = ctx.createConvolver(), L = ctx.sampleRate * 3.2, ir = ctx.createBuffer(2, L, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < L; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / L, 2.6); }
+  rev.buffer = ir; const molhado = ctx.createGain(); molhado.gain.value = 0.55;
+  const dl = ctx.createDelay(1.5); dl.delayTime.value = 0.62; const fb = ctx.createGain(); fb.gain.value = 0.38; dl.connect(fb).connect(dl);
+  mus.entrada = ctx.createGain(); mus.entrada.connect(lp);
+  lp.connect(mus.master); lp.connect(rev).connect(molhado).connect(mus.master);
+  mus.sino = ctx.createGain(); mus.sino.connect(dl); dl.connect(lp); mus.sino.connect(lp);
+  mus.i = 0; mus.prox = ctx.currentTime + 0.2;
+  const agenda = () => {
+    while (mus.prox < ctx.currentTime + 1.5) { tocaAcorde(ACORDES[mus.i % ACORDES.length], mus.prox, 8); mus.i++; mus.prox += 8; }
+    mus.timer = setTimeout(agenda, 500);
+  };
+  agenda();
+}
+function tocaAcorde(a, t0, dur) {
+  const ctx = listener.context;
+  const voz = (midi, tipo, vol, des) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = tipo; o.frequency.value = NOTA(midi); o.detune.value = des;
+    g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + 2.6); g.gain.setValueAtTime(vol, t0 + dur - 1.2); g.gain.linearRampToValueAtTime(0, t0 + dur + 2.4);
+    o.connect(g).connect(mus.entrada); o.start(t0); o.stop(t0 + dur + 2.6); };
+  voz(a.baixo, 'sine', 0.09, 0);
+  for (const n of a.notas) { voz(n, 'sine', 0.035, -6); voz(n, 'triangle', 0.022, +7); voz(n + 12, 'sine', 0.008, +3); }
+  for (let k = 0; k < 4; k++) {                                // notas de "sino" esparsas com eco
+    const ts = t0 + 0.8 + k * (1.6 + Math.random() * 0.8), n = a.notas[Math.floor(Math.random() * a.notas.length)] + 12;
+    const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = NOTA(n);
+    g.gain.setValueAtTime(0, ts); g.gain.linearRampToValueAtTime(0.03, ts + 0.02); g.gain.exponentialRampToValueAtTime(0.0005, ts + 2.2);
+    o.connect(g).connect(mus.sino); o.start(ts); o.stop(ts + 2.3);
+  }
+}
+function volumeMusica(alvo, seg) {
+  if (!mus.ok) return; const t = listener.context.currentTime;
+  mus.master.gain.cancelScheduledValues(t); mus.master.gain.setValueAtTime(mus.master.gain.value, t); mus.master.gain.linearRampToValueAtTime(alvo, t + seg);
+}
+function ligaMusicaSePreciso() {
+  if (!menuAberto || !musicaOn) return;
+  listener.context.resume().then(() => { montaMusica(); volumeMusica(0.9, 2.5); });
+}
+function renderMenu() {
+  document.querySelectorAll('#menu .cartao').forEach((c) => c.classList.toggle('sel', c.dataset.modo === menuModo));
+  document.querySelectorAll('#menu [data-qual]').forEach((b) => b.classList.toggle('ativo', b.dataset.qual === menuQual));
+  $('btMusica').textContent = musicaOn ? '♫ Música menu: Ligada' : '♫ Música menu: Mudo';
+  const bt = $('btIniciar'); bt.disabled = !modeloPronto; bt.textContent = modeloPronto ? 'INICIAR SIMULADOR →' : 'Carregando modelo…';
+}
+function abreMenu() {
+  menuAberto = true; $('menu').classList.remove('oculto', 'saindo');
+  if (modo === 'caminhada') alternaModo();
+  if (musicaOn && mus.ok) volumeMusica(0.9, 1.5); else ligaMusicaSePreciso();
+  atualizaAmbienteVivo(); renderMenu();
+}
+function iniciaSimulador() {
+  if (!modeloPronto) return;
+  aplicaLeve(menuQual === 'leve');
+  volumeMusica(0, 1.5);
+  $('menu').classList.add('saindo'); setTimeout(() => $('menu').classList.add('oculto'), 900);
+  menuAberto = false;
+  orbit.target.copy(centro); vista('geral');
+  // sons do pátio (gesto do usuário libera o áudio)
+  if (!audioLigado) $('btAudio').click();
+  // aplica o modo escolhido
+  const querTermo = menuModo === 'termo', querZonas = menuModo === 'nr10';
+  if (termo !== querTermo) alternaTermo();
+  if (zonasOn !== querZonas) alternaZonas();
+  const abre = (painel, bt, on) => { $(painel).classList.toggle('oculto', !on); $(bt).classList.toggle('ativo', on); };
+  abre('painelCenarios', 'btCenarios', menuModo === 'treino'); if (menuModo === 'treino') renderCenarios();
+  abre('painelScada', 'btScada', menuModo === 'livre' || menuModo === 'termo'); renderScada();
+  if (menuModo === 'nr10') {
+    const c = ELEM['DJ-01']?.pos || centro, y = (pontoNoChao(c.x - 6, c.z + 4) ?? 0) + OLHO;
+    camera.position.set(c.x - 6, y, c.z + 4); camera.lookAt(c.x, y, c.z);
+    if (modo !== 'caminhada') alternaModo();
+  }
+  registraEvento(`Simulador iniciado – modo ${{ livre: 'Operação livre', treino: 'Treinamento & cenários', termo: 'Inspeção termográfica', nr10: 'Segurança NR-10 & pedestre' }[menuModo]} · qualidade ${menuQual === 'leve' ? 'Leve' : 'Padrão AAA'}`, 'SISTEMA');
+  atualizaAmbienteVivo();
+}
+$('menu').addEventListener('pointerdown', ligaMusicaSePreciso);
+$('menu').addEventListener('click', (ev) => {
+  const c = ev.target.closest('.cartao'); if (c) { menuModo = c.dataset.modo; renderMenu(); return; }
+  const q = ev.target.closest('[data-qual]'); if (q) { menuQual = q.dataset.qual; aplicaLeve(menuQual === 'leve'); renderMenu(); return; }
+  if (ev.target.closest('#btMusica')) { musicaOn = !musicaOn; if (musicaOn) { montaMusica(); volumeMusica(0.9, 1.2); } else volumeMusica(0, 0.6); renderMenu(); return; }
+  if (ev.target.closest('#btIniciar')) iniciaSimulador();
+});
+$('btMenu').addEventListener('click', abreMenu);
+$('badgeGl').textContent = renderer.capabilities.isWebGL2 ? 'WEBGL 2 · 3D' : 'WEBGL 3D';
+function animaMenu(dt) {
+  if (!menuAberto || !modelo) return;
+  angMenu += dt * 0.045;
+  const r = Math.max(raio * 0.75, 40);
+  camera.position.set(centro.x + Math.cos(angMenu) * r, centro.y + r * 0.32, centro.z + Math.sin(angMenu) * r);
+  orbit.target.copy(centro); camera.lookAt(centro);
+}
+renderMenu();
+
+window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -2487,7 +2830,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaMenu(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   if (leve) renderer.render(scene, camera); else composer.render();
   css2d.render(scene, camera);

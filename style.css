@@ -193,3 +193,33 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
   backdrop-filter: blur(10px); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #e8edf2; display: flex; flex-direction: column; gap: 4px; }
 #legZonas .q { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
 #legZonas .q.r { background: rgba(255,42,26,.7); } #legZonas .q.c { background: rgba(255,212,0,.6); } #legZonas .q.s { background: rgba(34,221,102,.6); }
+
+/* ---------- Etapa 5: menu principal ---------- */
+#menu { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: rgba(10,16,26,.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); transition: opacity .9s ease; }
+#menu.saindo { opacity: 0; pointer-events: none; }
+#menu .caixa { width: min(980px, 94vw); padding: 26px 30px 18px; border-radius: 16px; background: rgba(15,23,34,.62);
+  border: 1px solid rgba(255,255,255,.14); box-shadow: 0 20px 60px rgba(0,0,0,.55); color: #e8edf2; }
+#menu .badges { display: flex; gap: 8px; margin-bottom: 10px; }
+#menu .badge { font: 700 11px/1 system-ui; letter-spacing: .08em; padding: 5px 9px; border-radius: 20px; border: 1px solid rgba(76,195,255,.5); color: #8fd8ff; background: rgba(76,195,255,.08); }
+#menu .badge.on { color: #6ff0a0; border-color: rgba(111,240,160,.5); background: rgba(111,240,160,.08); }
+#menu h1 { margin: 0; font-size: clamp(20px, 2.6vw, 30px); letter-spacing: .03em; text-shadow: 0 0 18px rgba(76,195,255,.35); }
+#menu .sub { margin: 6px 0 18px; color: #9fb0c2; font-size: 14px; }
+#menu .grade { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+#menu .cartao { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 12px; cursor: pointer;
+  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.12); transition: all .2s; }
+#menu .cartao:hover { background: rgba(255,255,255,.08); transform: translateY(-2px); }
+#menu .cartao .ic { font-size: 26px; } #menu .cartao b { font-size: 15px; letter-spacing: .04em; } #menu .cartao small { color: #9fb0c2; font-size: 12.5px; line-height: 1.45; }
+#menu .cartao i { display: none; position: absolute; top: 12px; right: 12px; font: 800 10px/1 system-ui; letter-spacing: .1em; color: #4cf0ff; }
+#menu .cartao.sel { border-color: #4cf0ff; background: rgba(76,195,255,.1); box-shadow: 0 0 0 1px #4cf0ff, 0 0 24px rgba(76,240,255,.35); }
+#menu .cartao.sel i { display: block; }
+#menu .rodape { display: flex; gap: 12px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
+#menu .qual { display: flex; gap: 6px; align-items: center; color: #9fb0c2; font-size: 13px; }
+#menu button { background: rgba(255,255,255,.06); color: #e8edf2; border: 1px solid rgba(255,255,255,.16); border-radius: 8px; padding: 8px 12px; cursor: pointer; font: 600 13px system-ui; }
+#menu button.ativo { border-color: #4cf0ff; background: rgba(76,195,255,.15); }
+#btIniciar { margin-left: auto; padding: 12px 22px !important; font-size: 15px !important; letter-spacing: .05em; background: linear-gradient(90deg, #1572c9, #19b3d8) !important; border-color: #6fe6ff !important; box-shadow: 0 0 20px rgba(25,179,216,.5); }
+#btIniciar:disabled { opacity: .55; cursor: wait; box-shadow: none; }
+#menu .dica { color: #6f8296; font-size: 11.5px; margin: 12px 0 0; text-align: center; }
+@media (max-width: 720px) { #menu .grade { grid-template-columns: 1fr; } }
+/* ---------- Etapa 6: vinheta ótica (custo zero de GPU) ---------- */
+#vinheta { position: fixed; inset: 0; pointer-events: none; z-index: 1; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(0,0,0,.38) 100%); }
