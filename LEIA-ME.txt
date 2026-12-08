@@ -1,0 +1,32 @@
+VISUALIZADOR 3D - SE CERRO LARGO 69/23,1 kV  (versao para publicar em qualquer site)
+=================================================================================
+
+Esta pasta e um site estatico (HTML + JavaScript + modelo GLB). Nao precisa de servidor especial.
+Qualquer hospedagem de site estatico serve. Opcoes, da mais rapida para a mais permanente:
+
+1) NETLIFY DROP (2 minutos, sem instalar nada)
+   - Abra https://app.netlify.com/drop num computador com acesso a internet.
+   - Arraste ESTA PASTA inteira (Visualizador_3D_Publicar) para a pagina.
+   - Em segundos aparece um endereco https://xxxx.netlify.app que qualquer pessoa abre.
+   - Crie/entre numa conta Netlify gratuita para o link nao expirar e para renomear o endereco
+     (ex.: se-cerro-largo-3d.netlify.app).
+
+2) GITHUB PAGES (link permanente, versionado)
+   - Crie um repositorio publico no GitHub (ex.: se-cerro-largo-3d) e envie o conteudo desta pasta
+     (Add file > Upload files; o projeto.glb tem ~31 MB, abaixo do limite de 100 MB por arquivo).
+   - Settings > Pages > Branch: main / (root) > Save.
+   - Endereco: https://<usuario>.github.io/se-cerro-largo-3d/
+
+3) SERVIDOR DA EMPRESA / SHAREPOINT com site estatico: copiar a pasta inteira.
+
+Observacoes
+- A pagina carrega a biblioteca 3D (three.js) de cdn.jsdelivr.net. Se a rede corporativa bloquear esse
+  endereco, o visualizador nao abre nessa rede (o mesmo vale para netlify.app / github.io, se bloqueados):
+  nesse caso peca liberacao ao TI ou abra fora da rede corporativa (ex.: celular em 4G).
+- Para atualizar: exporte o modelo no Revit (botao Enviar para Viewer), copie o novo
+  public\models\projeto.glb para esta pasta e publique de novo (arrastar outra vez no Netlify Drop /
+  enviar o arquivo no GitHub).
+- Botao "Noite": liga os 44 projetores do projeto de iluminacao (CLA-EM-017 / MC-016); com o Audio ligado,
+  a noite tem so os passos, o zumbido dos equipamentos e uma coruja ao fundo (sem vento).
+- Creditos de texturas/sons: Poly Haven (CC0), vento dominio publico, passos CC BY 4.0 (Gravity Sound),
+  zumbido CC BY-SA 3.0.

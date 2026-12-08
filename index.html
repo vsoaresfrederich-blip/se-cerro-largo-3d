@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Visualizador 3D – SE Cerro Largo 69 kV</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="topo">
+    <div class="titulo"><b>SE Cerro Largo 69 kV</b><span id="origem">carregando…</span></div>
+    <div id="status"></div>
+  </div>
+
+  <div id="carregando"><div class="barra"><div id="progresso"></div></div><span id="msgCarga">Carregando modelo…</span></div>
+
+  <div id="mira" class="oculto"></div>
+  <div id="dicaCaminhada" class="oculto">W A S D andar · Shift correr · mouse olhar · Esc sair</div>
+
+  <aside id="painelCamadas" class="painel oculto">
+    <header>Camadas / objetos <button class="fechar" data-fecha="painelCamadas">×</button></header>
+    <input id="filtroCamadas" placeholder="Filtrar por nome ou material…" />
+    <div class="acoesCamadas"><button id="mostrarTudo">Mostrar tudo</button><button id="ocultarTudo">Ocultar tudo</button></div>
+    <div id="arvore"></div>
+  </aside>
+
+  <aside id="painelProps" class="painel direita oculto">
+    <header>Propriedades <button class="fechar" data-fecha="painelProps">×</button></header>
+    <div id="props"><p class="vazio">Clique em uma peça do modelo.</p></div>
+  </aside>
+
+  <div id="painelNoite" class="oculto">
+    <b>Modo noite – iluminação de pátio</b>
+    <div id="infoNoite"></div>
+    <label>Intensidade dos projetores <input id="ganhoNoite" type="range" min="0.2" max="3" step="0.05" value="1" /> <span id="ganhoTxt">100%</span></label>
+  </div>
+
+  <nav id="barra">
+    <button id="btModo" title="Alternar Órbita / Caminhada (1,70 m)"><span class="ic">🛰️</span><span>Órbita</span></button>
+    <select id="selVista" title="Vistas / câmeras">
+      <option value="">Vistas…</option>
+      <option value="geral">Geral (isométrica)</option>
+      <option value="topo">Planta (topo)</option>
+      <option value="norte">Elevação norte</option>
+      <option value="sul">Elevação sul</option>
+      <option value="leste">Elevação leste</option>
+      <option value="oeste">Elevação oeste</option>
+      <option value="patio">Pedestre no pátio</option>
+      <option value="salvar">＋ Salvar vista atual</option>
+    </select>
+    <button id="btMedir" title="Medir distância entre 2 pontos"><span class="ic">📏</span><span>Medir</span></button>
+    <button id="btCamadas" title="Árvore de camadas / objetos"><span class="ic">🗂️</span><span>Camadas</span></button>
+    <button id="btProps" title="Painel de propriedades"><span class="ic">ℹ️</span><span>Propriedades</span></button>
+    <button id="btAudio" title="Ligar / desligar áudio"><span class="ic">🔇</span><span>Áudio</span></button>
+    <button id="btNoite" title="Noite: refletores ligados (EM-017 / MC-016)"><span class="ic">☀️</span><span>Noite</span></button>
+    <button id="btGrama" title="Mostrar / ocultar grama"><span class="ic">🌿</span><span>Grama</span></button>
+    <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
+  </nav>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
