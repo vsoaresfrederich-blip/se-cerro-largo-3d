@@ -282,6 +282,7 @@ function montaModelo(raiz) {
   orbit.target.copy(centro); orbit.maxDistance = raio * 8;
   if (!vistaInicialFeita) { vista('geral'); vistaInicialFeita = true; }
   preparaChaves();
+  preparaDisjuntores();
   criaGrama(caixa);
   mesclaEstaticos();
   montaArvore();
@@ -990,7 +991,139 @@ function animaChaves(dt) {
   for (let i = nA; i < poolArco.length; i++) { poolArco[i].l1.visible = poolArco[i].l2.visible = poolArco[i].sp.visible = false; }
   luzesArco.forEach((l, i) => { const a = ativos[i]; if (a) { l.position.copy(a.p); l.intensity = (noite ? 25 : 60) * a.f * (0.5 + Math.random()); } else l.intensity = 0; });
 }
-window.__se = { renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, operaChaves, aplicaLeve };
+
+// ---------------------------------------------------------------- disjuntores 69 kV (DJ-01 / DJ-02, Siemens 3AP1FG)
+// O disjuntor é a SF6 com câmara fechada: a manobra não tem peça móvel visível nem arco externo.
+// A simulação mostra o que se vê/ouve em campo: o "estalo" da mola liberando os contatos, o tranco do equipamento,
+// o indicador de posição no armário (I vermelho = fechado / O verde = aberto), o indicador de mola e,
+// depois do fechamento, o motor recarregando a mola de fechamento (~8 s).
+let disjuntores = [], djFechados = true, djOperando = false;
+function texIndicador(fechado, mola) {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#2b2f33'; g.fillRect(0, 0, 128, 256);
+  g.fillStyle = fechado ? '#d32020' : '#1e9e3a'; g.fillRect(14, 14, 100, 110);
+  g.fillStyle = '#fff'; g.font = 'bold 84px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(fechado ? 'I' : 'O', 64, 72);
+  g.fillStyle = mola ? '#f2c200' : '#e8e8e8'; g.fillRect(14, 140, 100, 100);
+  g.fillStyle = '#111'; g.font = 'bold 22px Arial';
+  g.fillText('MOLA', 64, 172); g.fillText(mola ? 'CARREG.' : 'DESCARR.', 64, 205);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function preparaDisjuntores() {
+  disjuntores.forEach((d) => d.rot?.parent?.remove(d.rot));
+  disjuntores = []; djFechados = true;
+  for (const peca of pecas) {
+    const nome = peca.userData.info?.nome || '';
+    if (!/^DJ-0\d$/.test(nome)) continue;
+    const malhas = []; peca.traverse((x) => x.isMesh && malhas.push(x));
+    malhas.forEach((m) => (m.userData.animado = true));            // fora da mescla: o equipamento "dá o tranco"
+    const caixa = new THREE.Box3().setFromObject(peca), cen = caixa.getCenter(new THREE.Vector3());
+    const arm = malhas.find((x) => /armario/i.test(x.userData.matNome || x.material?.name || ''));
+    const pla = malhas.find((x) => /resina/i.test(x.userData.matNome || x.material?.name || ''));
+    let ind = null;
+    if (arm) {
+      const ba = new THREE.Box3().setFromObject(arm), ca = ba.getCenter(new THREE.Vector3());
+      const bp = pla ? new THREE.Box3().setFromObject(pla) : null;
+      // face do armário onde está a plaqueta (ou a face +x)
+      const lado = bp ? Math.sign(bp.getCenter(new THREE.Vector3()).x - ca.x) || 1 : 1;
+      const zc = bp ? bp.getCenter(new THREE.Vector3()).z + (bp.max.z - bp.min.z) / 2 + 0.16 : ca.z;
+      const mat = new THREE.MeshBasicMaterial({ map: texIndicador(true, true), toneMapped: false });
+      ind = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.22), mat);
+      ind.position.set((lado > 0 ? ba.max.x : ba.min.x) + lado * 0.004, ca.y + 0.12, THREE.MathUtils.clamp(zc, ba.min.z + 0.08, ba.max.z - 0.08));
+      ind.rotation.y = lado > 0 ? Math.PI / 2 : -Math.PI / 2;
+      modelo.worldToLocal(ind.position); modelo.add(ind);
+    }
+    const div = document.createElement('div'); div.className = 'rotuloDJ fechado'; div.textContent = `${nome} · FECHADO`;
+    const rot = new CSS2DObject(div); rot.position.set(cen.x, caixa.max.y + 0.6, cen.z); scene.add(rot); rot.visible = false;
+    disjuntores.push({ nome, peca, base: peca.position.clone(), ind, div, rot, tranco: 0, motor: 0, pos: cen });
+  }
+  $('btDJ').classList.toggle('oculto', !disjuntores.length);
+}
+// sons procedurais
+let bufDJ = {};
+function bufSomDJ(tipo) {
+  if (bufDJ[tipo]) return bufDJ[tipo];
+  const ctx = listener.context, sr = ctx.sampleRate;
+  const dur = tipo === 'motor' ? 8.0 : 1.2, n = Math.floor(sr * dur), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
+  if (tipo === 'motor') {
+    // motor de carregamento da mola: partida, zumbido com engrenagem, catraca e "clique" de mola carregada no fim
+    let lp = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, w = Math.random() * 2 - 1; lp += 0.05 * (w - lp);
+      const sobe = Math.min(1, t / 0.35), f = 95 + 25 * sobe;
+      const env = sobe * (t < dur - 0.6 ? 1 : Math.max(0, (dur - 0.45 - t) / 0.15));
+      const motor = (((t * f) % 1) * 2 - 1) * 0.25 + Math.sin(2 * Math.PI * f * 2 * t) * 0.2;
+      const catraca = ((t * 14) % 1) < 0.08 ? w * 0.5 : 0;
+      d[i] = env * (motor + lp * 0.8 + catraca * 0.6);
+      const tc = t - (dur - 0.42);                                         // trava da mola
+      if (tc > 0) d[i] += w * Math.exp(-tc / 0.01) * 0.9 + Math.sin(2 * Math.PI * 1900 * tc) * Math.exp(-tc / 0.06) * 0.4;
+    }
+  } else {
+    // estalo metálico da mola: tranco grave + batida + ressonâncias metálicas; no fechamento a mola "chicoteia"
+    const fech = tipo === 'fecha', modos = fech ? [[310, 0.25], [870, 0.12], [1730, 0.08], [2950, 0.05]] : [[420, 0.18], [1150, 0.09], [2400, 0.05], [3900, 0.03]];
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, w = Math.random() * 2 - 1;
+      let v = w * Math.exp(-t / 0.006) * 1.4;                               // impacto
+      v += Math.sin(2 * Math.PI * (fech ? 55 : 70) * t) * Math.exp(-t / 0.09) * 1.0;   // tranco na estrutura
+      for (const [f, tau] of modos) v += Math.sin(2 * Math.PI * f * t + f) * Math.exp(-t / tau) * 0.35;
+      if (fech) { const tm = t - 0.03; if (tm > 0) v += Math.sin(2 * Math.PI * (180 - 90 * Math.min(1, tm / 0.4)) * tm) * Math.exp(-tm / 0.18) * 0.45; }
+      const t2 = t - (fech ? 0.045 : 0.035); if (t2 > 0) v += (Math.random() * 2 - 1) * Math.exp(-t2 / 0.005) * 0.7;  // repique do amortecedor
+      d[i] = v;
+    }
+  }
+  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i])); for (let i = 0; i < n; i++) d[i] *= 0.92 / mx;
+  return (bufDJ[tipo] = b);
+}
+function tocaDJ(dj, tipo) {
+  try {
+    listener.context.resume();
+    dj.sons = dj.sons || {};
+    let s = dj.sons[tipo];
+    if (!s) { s = new THREE.PositionalAudio(listener); s.setBuffer(bufSomDJ(tipo)); s.setRefDistance(tipo === 'motor' ? 5 : 14); s.setRolloffFactor(0.8);
+      s.setVolume(tipo === 'motor' ? 0.55 : 1.0); const o = new THREE.Object3D(); o.position.copy(dj.pos); scene.add(o); o.add(s); dj.sons[tipo] = s; }
+    if (s.isPlaying) s.stop(); s.play();
+  } catch (e) { console.warn('som do disjuntor', e); }
+}
+function estadoDJ(dj, fechado, mola) {
+  if (dj.ind) { dj.ind.material.map.dispose(); dj.ind.material.map = texIndicador(fechado, mola); dj.ind.material.needsUpdate = true; }
+  dj.div.className = 'rotuloDJ ' + (fechado ? 'fechado' : 'aberto');
+  dj.div.textContent = `${dj.nome} · ${fechado ? 'FECHADO' : 'ABERTO'}${mola ? '' : ' · carregando mola'}`;
+}
+function operaDisjuntores() {
+  if (!disjuntores.length || djOperando) return;
+  const fechar = !djFechados; djFechados = fechar; djOperando = true;
+  disjuntores.forEach((dj, i) => setTimeout(() => {
+    dj.rot.visible = true; dj.tranco = 0.35;
+    tocaDJ(dj, fechar ? 'fecha' : 'abre');
+    estadoDJ(dj, fechar, !fechar);                  // fechar descarrega a mola de fechamento
+    if (fechar) {
+      setTimeout(() => tocaDJ(dj, 'motor'), 700);
+      dj.motor = 0.7 + 8.0;
+      setTimeout(() => estadoDJ(dj, true, true), 700 + 7600);
+    }
+    if (i === disjuntores.length - 1) setTimeout(() => (djOperando = false), fechar ? 8600 : 1200);
+  }, i * 1500));
+  const bt = $('btDJ'); bt.querySelector('span:last-child').textContent = fechar ? 'Abrir DJ 69 kV' : 'Fechar DJ 69 kV';
+  bt.classList.toggle('ativo', !fechar);
+  status(fechar ? 'Fechando DJ-01 e DJ-02 (69 kV) – em seguida o motor recarrega a mola de fechamento…'
+    : 'Abrindo DJ-01 e DJ-02 (69 kV)…' + (chavesAbertas ? '' : ' Agora as seccionadoras podem ser abertas sem carga.'));
+}
+$('btDJ').addEventListener('click', operaDisjuntores);
+function animaDisjuntores(dt) {
+  for (const dj of disjuntores) {
+    if (dj.tranco > 0) {
+      dj.tranco = Math.max(0, dj.tranco - dt);
+      const a = (dj.tranco / 0.35) * 0.012, ph = dj.tranco * 90;
+      dj.peca.position.set(dj.base.x + Math.sin(ph) * a, dj.base.y + Math.sin(ph * 1.3) * a * 0.4, dj.base.z + Math.cos(ph * 0.8) * a * 0.6);
+    } else if (dj.motor > 0) {
+      dj.motor = Math.max(0, dj.motor - dt);
+      const a = dj.motor < 8.0 && dj.motor > 0.4 ? 0.0008 : 0, ph = performance.now() * 0.12;   // vibração leve do motor
+      dj.peca.position.set(dj.base.x + Math.sin(ph) * a, dj.base.y, dj.base.z + Math.cos(ph * 1.1) * a);
+    } else if (!dj.peca.position.equals(dj.base)) dj.peca.position.copy(dj.base);
+  }
+}
+
+window.__se = { renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, operaChaves, aplicaLeve, operaDisjuntores, get disjuntores() { return disjuntores; } };
 
 // ---------------------------------------------------------------- hot-reload do modelo
 async function vigia() {
@@ -1012,7 +1145,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   renderer.render(scene, camera);
   css2d.render(scene, camera);

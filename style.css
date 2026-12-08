@@ -76,3 +76,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1014; col
 #painelNoite label { color: var(--suave); display: flex; gap: 8px; align-items: center; justify-content: center; }
 #painelNoite input { width: 180px; }
 #painelNoite.oculto, .oculto { display: none !important; }
+
+.rotuloDJ { font: 700 12px/1.2 system-ui, sans-serif; color: #fff; padding: 3px 8px; border-radius: 6px; white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35); pointer-events: none; }
+.rotuloDJ.fechado { background: rgba(200, 30, 30, .92); }
+.rotuloDJ.aberto { background: rgba(25, 140, 55, .92); }
