@@ -27,6 +27,8 @@ const status = (t) => { $('status').textContent = t || ''; };
 const BASES = ['public/', ''];            // python http.server serve a raiz; o Vite serve public/ na raiz
 let BASE = 'public/';
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);   // fora do PC: página publicada
+// aplicativo desktop offline (Tauri v2 / WebView2): arquivos locais na própria pasta do app
+const APP = !!(window.__TAURI__ || window.__TAURI_INTERNALS__) || location.hostname === 'tauri.localhost' || location.protocol === 'tauri:';
 async function existe(url) {
   try {
     const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
@@ -308,8 +310,8 @@ const gltfLoader = new GLTFLoader();
 
 async function carregaModelo() {
   $('carregando').classList.remove('oculto');
-  const glb = MAPA['models/projeto.glb'] ? new Response('') : await existe(urlDe('models/projeto.glb'));
-  const obj = await existe(`${BASE}models/projeto.obj`);
+  const glb = (MAPA['models/projeto.glb'] || APP) ? new Response('') : await existe(urlDe('models/projeto.glb'));
+  const obj = APP ? null : await existe(`${BASE}models/projeto.obj`);
   try {
     const pj = await fetch(`${BASE}models/projeto_props.json`, { cache: 'no-store' });
     props = pj.ok ? await pj.json() : {};
@@ -2509,10 +2511,13 @@ window.exportaRelatorio = function () {
   sep(); lin('REGISTRO CRONOLÓGICO DE EVENTOS (SOE)');
   for (const e of eventos) lin(`[${e.h}] ${e.tipo.padEnd(10)} ${e.txt}`);
   sep(); lin('Simulador de treinamento – não substitui procedimentos operativos, ordens de manobra nem a análise de risco da concessionária.');
-  const blob = new Blob(['﻿' + L.join('\r\n')], { type: 'text/plain;charset=utf-8' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-  a.download = `Relatorio_SE_Cerro_Largo_${agora.toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  const nomeArq = `Relatorio_SE_Cerro_Largo_${agora.toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`, texto = '\ufeff' + L.join('\r\n');
+  const baixa = () => { const blob = new Blob([texto], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nomeArq; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+  const inv = window.__TAURI__?.core?.invoke;
+  if (APP && inv) inv('salvar_relatorio', { nome: nomeArq, conteudo: texto })     // app desktop: grava direto na pasta Downloads
+    .then((c) => alerta(`Relatório salvo em: ${c}`, 'info')).catch((e) => { console.warn('salvar_relatorio', e); baixa(); });
+  else baixa();
   registraEvento('Relatório operativo e de segurança exportado', 'SISTEMA');
 };
 
@@ -2838,6 +2843,22 @@ $('menu').addEventListener('click', (ev) => {
   if (ev.target.closest('#btIniciar')) iniciaSimulador();
 });
 $('btMenu').addEventListener('click', abreMenu);
+// ---- controles do aplicativo (canto superior direito): Tela cheia e Sair (Sair só no app desktop)
+const janelaApp = () => window.__TAURI__?.window?.getCurrentWindow?.();
+async function alternaTelaCheia() {
+  const w = APP && janelaApp();
+  try { if (w) { await w.setFullscreen(!(await w.isFullscreen())); return; } } catch (e) { console.warn('tela cheia (app)', e); }
+  try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); } catch { status('Tela cheia bloqueada neste navegador'); }
+}
+$('btAppTela').addEventListener('click', alternaTelaCheia);
+$('btAppSair').classList.toggle('oculto', !APP);
+$('btAppSair').addEventListener('click', async () => {
+  if (!confirm('Sair do Simulador SE Cerro Largo?')) return;
+  try { const w = janelaApp(); if (w) { await w.close(); return; } } catch (e) { console.warn('sair', e); }
+  window.close();
+});
+addEventListener('keydown', (e) => { if (e.key === 'F11') { e.preventDefault(); alternaTelaCheia(); } });
+if (APP) document.body.classList.add('app-desktop');
 $('badgeGl').textContent = renderer.capabilities.isWebGL2 ? 'WEBGL 2 · 3D' : 'WEBGL 3D';
 function animaMenu(dt) {
   if (!menuAberto || !modelo) return;

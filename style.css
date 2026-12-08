@@ -250,3 +250,12 @@ svg.unifilar .cod.terra { fill: #ffd84d; }
 #painelClima .nota { color: #7f93a8; font-size: 10.5px; margin: 0; }
 .etq.bacia { border-left-color: #5fe3ff; } .etq.bacia.aten { border-left-color: #ffb347; } .etq.bacia.crit { border-left-color: #ff3b30; box-shadow: 0 0 10px rgba(255,59,48,.6); }
 #corpoScada .clima { margin: 0 0 6px; padding: 4px 8px; border-radius: 6px; background: rgba(95,227,255,.1); color: #9feaff; font-size: 11.5px; }
+
+/* ---------- Etapa 7: aplicativo desktop – controles no canto superior direito ---------- */
+#topo .dir { display: flex; gap: 8px; align-items: flex-start; }
+#appCtl { display: flex; gap: 6px; pointer-events: auto; }
+#appCtl button { background: rgba(15,23,34,.78); border: 1px solid rgba(255,255,255,.14); color: #e8edf2; border-radius: 8px; padding: 6px 10px;
+  font-size: 12px; cursor: pointer; backdrop-filter: blur(10px); }
+#appCtl button:hover { border-color: #4cc3ff; }
+#btAppSair:hover { border-color: #ff6b6b !important; background: rgba(150,20,20,.6); }
+#topo { z-index: 55; }
