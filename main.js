@@ -8,10 +8,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { Sky } from 'three/addons/objects/Sky.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -57,7 +60,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, PR_MAX));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.95;
+renderer.toneMappingExposure = 1.1;              // ACES filmic, exposição 1,1 (Etapa 3)
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 app.appendChild(renderer.domElement);
@@ -70,29 +73,51 @@ css2d.domElement.style.pointerEvents = 'none';
 app.appendChild(css2d.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xcfd8e3, 250, 1400);
+scene.fog = new THREE.FogExp2(0xd9c3a6, 0.0016);   // névoa atmosférica na cor do horizonte
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 5000);
 camera.position.set(60, 40, 60);
 
-const hemi = new THREE.HemisphereLight(0xdfeaff, 0x5a5040, 0.55);
+const hemi = new THREE.HemisphereLight(0x4a78a8, 0x3d352e, 0.9);     // preenchimento celeste azulado
 scene.add(hemi);
-const sol = new THREE.DirectionalLight(0xfff1dc, 2.6);
-sol.position.set(80, 120, 40);
+// sol baixo de fim de tarde (~15° de elevação, vindo de oeste-sudoeste): sombras longas
+const SOL_DIR = new THREE.Vector3(-Math.cos(THREE.MathUtils.degToRad(15)) * 0.94, Math.sin(THREE.MathUtils.degToRad(15)), -Math.cos(THREE.MathUtils.degToRad(15)) * 0.34).normalize();
+const sol = new THREE.DirectionalLight(0xffcf96, 3.2);
+sol.position.copy(SOL_DIR).multiplyScalar(150);
 sol.castShadow = true;
 sol.shadow.mapSize.set(2048, 2048);
 sol.shadow.bias = -0.0004;
 sol.shadow.normalBias = 0.02;
 scene.add(sol, sol.target);
 
-// céu procedural (substituído pelo HDRI se existir textures/sky.hdr)
-const sky = new Sky();
-sky.scale.setScalar(4500);
-const su = sky.material.uniforms;
-su.turbidity.value = 6; su.rayleigh.value = 1.6; su.mieCoefficient.value = 0.004; su.mieDirectionalG.value = 0.8;
-su.sunPosition.value.copy(sol.position).normalize();
+// céu (Etapa 3): cúpula de fim de tarde; o HDRI/sky.jpg não é mais carregado
+// céu de fim de tarde (cúpula própria: gradiente atmosférico + brilho do sol; sem valores inválidos para o bloom)
+const sky = new THREE.Mesh(new THREE.SphereGeometry(4000, 48, 24), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { sol: { value: SOL_DIR.clone() }, zenite: { value: new THREE.Color(0x2f5f9a) }, meio: { value: new THREE.Color(0x8fb0cf) },
+    horizonteSol: { value: new THREE.Color(0xffc489) }, horizonteOposto: { value: new THREE.Color(0xc9c3c4) }, chao: { value: new THREE.Color(0x77735f) } },
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }',
+  fragmentShader: `uniform vec3 sol, zenite, meio, horizonteSol, horizonteOposto, chao; varying vec3 vDir;
+  void main(){
+    vec3 d = normalize(vDir); float h = d.y, cs = max(dot(d, normalize(sol)), 0.0);
+    vec3 hor = mix(horizonteOposto, horizonteSol, pow(cs, 2.0));
+    vec3 c = h > 0.0 ? mix(hor, mix(meio, zenite, smoothstep(0.15, 0.9, h)), smoothstep(0.0, 0.35, h)) : mix(hor, chao, smoothstep(0.0, 0.08, -h));
+    c += vec3(1.0, 0.78, 0.5) * (pow(cs, 40.0) * 0.6 + pow(cs, 600.0) * 1.6);           // halo e disco solar
+    gl_FragColor = vec4(min(c, vec3(3.0)), 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }` }));
+sky.frustumCulled = false;
 scene.add(sky);
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(sky).texture;
+scene.environment = pmrem.fromScene(sky).texture;            // reflexos do horizonte no aço, alumínio e buchas
+scene.environmentIntensity = 0.85;
+
+// pós-processamento: bloom seletivo (só pontos de alta emissividade) + saída ACES
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.3, 0.85);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
 
 const orbit = new OrbitControls(camera, renderer.domElement);
 orbit.enableDamping = true;
@@ -100,13 +125,94 @@ orbit.dampingFactor = 0.08;
 orbit.maxPolarAngle = Math.PI * 0.495;
 const walk = new PointerLockControls(camera, document.body);
 
+// ---------------------------------------------------------------- texturas PBR procedurais (Canvas, sem arquivos externos)
+// Voronoi e ruído de valor periódicos → as texturas repetem sem emenda (RepeatWrapping).
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+function voronoi(N, cel, seed) {               // N px, cel células por lado → { f1, f2, id } por pixel
+  const r = rng(seed), pts = new Float32Array(cel * cel * 2);
+  for (let i = 0; i < cel * cel; i++) { pts[i * 2] = r(); pts[i * 2 + 1] = r(); }
+  const f1 = new Float32Array(N * N), f2 = new Float32Array(N * N), id = new Int32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const gx = (x / N) * cel, gy = (y / N) * cel, cx = Math.floor(gx), cy = Math.floor(gy);
+    let d1 = 9, d2 = 9, k1 = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const ix = (cx + i + cel) % cel, iy = (cy + j + cel) % cel, k = iy * cel + ix;
+      const px = cx + i + pts[k * 2], py = cy + j + pts[k * 2 + 1], d = (px - gx) ** 2 + (py - gy) ** 2;
+      if (d < d1) { d2 = d1; d1 = d; k1 = k; } else if (d < d2) d2 = d;
+    }
+    const p = y * N + x; f1[p] = Math.sqrt(d1); f2[p] = Math.sqrt(d2); id[p] = k1;
+  }
+  return { f1, f2, id };
+}
+function ruidoValor(N, per, seed) {             // ruído de valor periódico (per células), suavizado
+  const r = rng(seed), g = new Float32Array(per * per); for (let i = 0; i < g.length; i++) g[i] = r();
+  const out = new Float32Array(N * N), s = (t) => t * t * (3 - 2 * t);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const gx = (x / N) * per, gy = (y / N) * per, x0 = Math.floor(gx), y0 = Math.floor(gy), fx = s(gx - x0), fy = s(gy - y0);
+    const a = g[(y0 % per) * per + (x0 % per)], b = g[(y0 % per) * per + ((x0 + 1) % per)], c = g[((y0 + 1) % per) * per + (x0 % per)], d = g[((y0 + 1) % per) * per + ((x0 + 1) % per)];
+    out[y * N + x] = (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+  }
+  return out;
+}
+function fbm(N, seed, oitavas = [[4, 0.5], [8, 0.25], [16, 0.15], [32, 0.1]]) {
+  const out = new Float32Array(N * N);
+  oitavas.forEach(([p, a], i) => { const n = ruidoValor(N, p, seed + i * 77); for (let k = 0; k < out.length; k++) out[k] += n[k] * a; });
+  return out;
+}
+function texCanvas(N, preenche, srgb) {
+  const c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d'), im = g.createImageData(N, N);
+  preenche(im.data); g.putImageData(im, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function texturasProcedurais() {
+  const N = 512, out = {};
+  // ---- brita nº 2 cinza (basalto/granito): pedras irregulares, frestas escuras, relevo acentuado
+  {
+    const v = voronoi(N, 36, 11), n = fbm(N, 5, [[64, 0.6], [128, 0.4]]), rr = rng(3), tons = [];
+    for (let i = 0; i < 36 * 36; i++) { const b = 92 + rr() * 72, q = (rr() - 0.5) * 10; tons.push([b + q * 0.6, b, b - q * 0.4 + 4]); }
+    const alt = new Float32Array(N * N);
+    for (let p = 0; p < N * N; p++) { const e = v.f2[p] - v.f1[p]; alt[p] = Math.min(1, e * 3.2) ** 0.7 * (0.75 + 0.25 * n[p]); }
+    out.brita = {
+      map: texCanvas(N, (d) => { for (let p = 0; p < N * N; p++) { const t = tons[v.id[p]], s = 0.45 + 0.55 * alt[p] + (n[p] - 0.5) * 0.18;
+        d[p * 4] = t[0] * s; d[p * 4 + 1] = t[1] * s; d[p * 4 + 2] = t[2] * s; d[p * 4 + 3] = 255; } }, true),
+      bump: texCanvas(N, (d) => { for (let p = 0; p < N * N; p++) { const h = 255 * alt[p]; d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = h; d[p * 4 + 3] = 255; } }),
+      rough: texCanvas(N, (d) => { for (let p = 0; p < N * N; p++) { const h = 255 * (0.82 + 0.18 * (1 - alt[p] * 0.5)); d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = h; d[p * 4 + 3] = 255; } }),
+    };
+  }
+  // ---- concreto: poros, manchas de intempérie e junta de dilatação na borda do ladrilho
+  {
+    const n = fbm(N, 21), mancha = ruidoValor(N, 3, 99), rr = rng(7), poro = new Float32Array(N * N);
+    for (let k = 0; k < 2600; k++) { const x = Math.floor(rr() * N), y = Math.floor(rr() * N), r = 1 + Math.floor(rr() * 2);
+      for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) poro[((y + j + N) % N) * N + ((x + i + N) % N)] = 1; }
+    const junta = (x, y) => (x < 3 || y < 3 ? 1 : 0);
+    out.concreto = {
+      map: texCanvas(N, (d) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const p = y * N + x;
+        let b = 178 + (n[p] - 0.5) * 34 - Math.max(0, mancha[p] - 0.62) * 90 - poro[p] * 38 - junta(x, y) * 70;
+        d[p * 4] = b + 4; d[p * 4 + 1] = b + 2; d[p * 4 + 2] = b - 4; d[p * 4 + 3] = 255; } }, true),
+      bump: texCanvas(N, (d) => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const p = y * N + x;
+        const h = 200 + (n[p] - 0.5) * 40 - poro[p] * 120 - junta(x, y) * 150; d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = h; d[p * 4 + 3] = 255; } }),
+      rough: texCanvas(N, (d) => { for (let p = 0; p < N * N; p++) { const h = 255 * (0.8 + 0.1 * n[p] + poro[p] * 0.08); d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = h; d[p * 4 + 3] = 255; } }),
+    };
+  }
+  // ---- aço galvanizado: "spangles" (cristais de zinco) e rugosidade sutil
+  {
+    const v = voronoi(256, 14, 31), n = fbm(256, 41, [[16, 0.6], [32, 0.4]]), rr = rng(8), tom = []; for (let i = 0; i < 196; i++) tom.push(0.9 + rr() * 0.1);
+    out.metal = {
+      map: texCanvas(256, (d) => { for (let p = 0; p < 256 * 256; p++) { const b = 255 * tom[v.id[p]] * (0.96 + 0.04 * n[p]); d[p * 4] = b; d[p * 4 + 1] = b; d[p * 4 + 2] = b; d[p * 4 + 3] = 255; } }, true),
+      rough: texCanvas(256, (d) => { for (let p = 0; p < 256 * 256; p++) { const h = 255 * (0.8 + 0.2 * n[p] * tom[v.id[p]]); d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = h; d[p * 4 + 3] = 255; } }),
+    };
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- texturas PBR
 const texLoader = new THREE.TextureLoader();
 const PBR = {};   // nome -> {map, normalMap, roughnessMap}
 const KITS = {
-  brita:    { arq: 'gravel',   diff: 'brita_diff.jpg', rep: 0.9, cor: 0x8e8f92, rough: 0.97, metal: 0.0 },   // brita n.2 cinza (basalto/granito)
-  concreto: { arq: 'concrete', rep: 2.0, cor: 0xb9b6ae, rough: 0.9,  metal: 0.0 },
-  metal:    { arq: 'metal',    rep: 1.0, cor: 0xb8bec4, rough: 0.38, metal: 0.85 },
+  brita:    { rep: 0.9, cor: 0x8e8f92, rough: 0.9,  metal: 0.0, bump: 0.035 },   // brita n.2 cinza (basalto/granito)
+  concreto: { rep: 2.0, cor: 0xb9b6ae, rough: 0.85, metal: 0.0, bump: 0.012 },
+  metal:    { rep: 1.0, cor: 0xb8bec4, rough: 0.32, metal: 0.85, bump: 0 },      // aço galvanizado
 };
 function carregaTex(url, srgb) {
   return new Promise((ok) => texLoader.load(url, (t) => {
@@ -114,13 +220,9 @@ function carregaTex(url, srgb) {
     if (srgb) t.colorSpace = THREE.SRGBColorSpace; ok(t);
   }, undefined, () => ok(null)));
 }
-async function carregaKits() {
-  for (const [k, v] of Object.entries(KITS)) {
-    const p = `${BASE}textures/${v.arq}_`;
-    const [map, normalMap, roughnessMap] = await Promise.all([
-      carregaTex(v.diff ? `${BASE}textures/${v.diff}` : p + 'diff.jpg', true), carregaTex(p + 'nor.jpg', false), carregaTex(p + 'rough.jpg', false)]);
-    PBR[k] = { map, normalMap, roughnessMap };
-  }
+async function carregaKits() {        // Etapa 3: texturas geradas no navegador (sem baixar JPG)
+  const t = texturasProcedurais();
+  for (const k of Object.keys(KITS)) PBR[k] = { map: t[k].map, bumpMap: t[k].bump || null, roughnessMap: t[k].rough || null };
 }
 async function carregaHDRI() {
   const url = LOCAL ? urlDe('textures/sky.hdr') : `${BASE}textures/sky.jpg`;   // publicado: céu em JPG
@@ -173,8 +275,8 @@ function materialPBR(origem) {
   if (tipo === 'brita' || tipo === 'concreto' || tipo === 'metal') {
     const k = KITS[tipo], t = PBR[tipo] || {};
     m = new THREE.MeshStandardMaterial({
-      name: nome, color: t.map ? 0xffffff : k.cor, map: t.map || null, normalMap: t.normalMap || null,
-      roughnessMap: t.roughnessMap || null, roughness: k.rough, metalness: k.metal });
+      name: nome, color: t.map ? (tipo === 'metal' ? k.cor : 0xffffff) : k.cor, map: t.map || null,
+      bumpMap: t.bumpMap || null, bumpScale: k.bump, roughnessMap: t.roughnessMap || null, roughness: k.rough, metalness: k.metal });
     if (tipo === 'metal' && !/galv|zinc/i.test(nome) && cor.getHSL({}).s > 0.25) { m.color = cor; m.map = null; }
     m.userData.escalaUV = k.rep;
   } else if (tipo === 'grama' || tipo === 'solo') {
@@ -182,7 +284,7 @@ function materialPBR(origem) {
   } else if (tipo === 'vidro') {
     m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.4 });
   } else if (tipo === 'porcelana') {
-    m = new THREE.MeshStandardMaterial({ name: nome, color: cor, roughness: 0.22, metalness: 0.0 });   // (antes Physical/clearcoat: mais pesado)
+    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.15, metalness: 0.0, clearcoat: 0.8, clearcoatRoughness: 0.1 });   // porcelana/polímero vitrificado
   } else {
     m = new THREE.MeshStandardMaterial({ name: nome, color: cor, roughness: tipo === 'pvc' ? 0.55 : 0.6, metalness: 0.05 });
   }
@@ -277,7 +379,7 @@ function montaModelo(raiz) {
   // sol e sombras cobrindo o modelo
   const s = sol.shadow.camera, r = Math.max(raio, 30);
   s.left = -r; s.right = r; s.top = r; s.bottom = -r; s.near = 1; s.far = r * 4; s.updateProjectionMatrix();
-  sol.position.copy(centro).add(new THREE.Vector3(0.6, 1.2, 0.35).normalize().multiplyScalar(r * 1.8));
+  sol.position.copy(centro).add(SOL_DIR.clone().multiplyScalar(r * 1.8));
   sol.target.position.copy(centro);
   orbit.target.copy(centro); orbit.maxDistance = raio * 8;
   if (!vistaInicialFeita) { vista('geral'); vistaInicialFeita = true; }
@@ -840,12 +942,14 @@ function sincronizaMescla() {
 let leve = false;
 function aplicaLeve(on) {
   leve = on;
-  renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio, PR_MAX));
+  renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio, PR_MAX)); composer.setPixelRatio(renderer.getPixelRatio());
+  materiaisPorcelana().forEach((m) => { m.clearcoat = on ? 0 : 0.8; });
   sol.castShadow = !on && !noite;
   if (grama) grama.visible = !on && $('btGrama').classList.contains('ativo');
   $('btLeve').classList.toggle('ativo', on);
 }
-$('btLeve').addEventListener('click', () => { aplicaLeve(!leve); status(leve ? 'Modo leve: sem sombras do sol, sem grama 3D, resolução 1×' : 'Qualidade normal'); });
+function materiaisPorcelana() { const l = new Set(); modelo?.traverse((o) => { if (o.isMesh && o.material?.isMeshPhysicalMaterial && o.material.userData.tipo === 'porcelana') l.add(o.material); }); return [...l]; }
+$('btLeve').addEventListener('click', () => { aplicaLeve(!leve); status(leve ? 'Modo leve: sem bloom, sem sombras do sol, sem grama 3D, resolução 1×' : 'Qualidade normal (AAA)'); });
 let medeFps = null;
 function iniciaMedicaoFps() { medeFps = { t: 0, q: 0, ignora: 30 }; }
 function contaFps(dt) {
@@ -2043,7 +2147,22 @@ const tempNo = (n) => { const c = correnteNo(n); return c.en ? 29 + 52 * Math.po
 let termo = false, salvoTermo = null, tTermo = 0;
 const matFrio = new THREE.MeshLambertMaterial({ color: 0x241a52, emissive: 0x0d0726 });
 const matsTermo = new Map();
-function matTermo(T) { const k = Math.round(T); if (!matsTermo.has(k)) matsTermo.set(k, new THREE.MeshBasicMaterial({ color: corIronbow(k), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })); return matsTermo.get(k); }
+const VS_TERMO = `varying vec3 vN; varying vec3 vV;
+void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`;
+const FS_TERMO = `uniform vec3 cor; uniform vec3 rim; uniform float forca; varying vec3 vN; varying vec3 vV;
+void main() { float f = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.2); gl_FragColor = vec4(cor + rim * f * forca, 1.0);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`;
+function matTermo(T) {                  // Ironbow + contorno térmico (rim light) nos objetos aquecidos
+  const k = Math.round(T);
+  if (!matsTermo.has(k)) {
+    const c = corIronbow(k), r = corIronbow(Math.min(95, k + 22));
+    matsTermo.set(k, new THREE.ShaderMaterial({ vertexShader: VS_TERMO, fragmentShader: FS_TERMO,
+      uniforms: { cor: { value: c }, rim: { value: r }, forca: { value: k > 35 ? 1.0 : 0.25 } }, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  }
+  return matsTermo.get(k);
+}
 const quentes = [];      // { malha, temp:()=>T, camadaOrig }
 function preparaQuentes() {
   quentes.length = 0;
@@ -2129,13 +2248,13 @@ function laco() {
   gramaU.tempo.value += dt;
   animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
-  renderer.render(scene, camera);
+  if (leve) renderer.render(scene, camera); else composer.render();
   css2d.render(scene, camera);
 }
 renderer.setAnimationLoop(laco);
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight); css2d.setSize(innerWidth, innerHeight);
+  renderer.setSize(innerWidth, innerHeight); css2d.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); bloom.resolution.set(innerWidth / 2, innerHeight / 2);
 });
 
 // ---------------------------------------------------------------- início
@@ -2143,6 +2262,6 @@ addEventListener('resize', () => {
   BASE = LOCAL ? await acharBase() : 'public/';
   await carregaMapa();
   preencheVistas();
-  await Promise.all([carregaKits(), carregaHDRI()]);
+  await carregaKits();       // céu: cúpula própria + PMREM (o sky.jpg não é mais usado)
   await carregaModelo();
 })();

@@ -1,6 +1,6 @@
 :root {
-  --fundo: rgba(28, 31, 36, 0.86);
-  --borda: rgba(255, 255, 255, 0.12);
+  --fundo: rgba(15, 23, 34, 0.78);
+  --borda: rgba(255, 255, 255, 0.14);
   --texto: #e9edf2;
   --suave: #9aa5b1;
   --destaque: #2f9bff;
@@ -174,3 +174,16 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
   border-radius: 8px; padding: 8px 10px; color: #e8edf2; font-size: 12px; width: 260px; }
 #legTermo .barra { height: 12px; border-radius: 4px; margin: 6px 0 2px; background: linear-gradient(90deg, #0b0420, #2a0a5e 15%, #7a1590 33%, #c4306a 50%, #ec6a1c 66%, #f8c63a 82%, #fff); }
 #legTermo .esc { display: flex; justify-content: space-between; color: #9fb0c2; font-size: 10.5px; } #legTermo .max { margin-top: 5px; color: #ffb347; font-weight: 700; }
+
+/* ---------- Etapa 3: HUD estilo simulador (glassmorphism escuro) ---------- */
+.painel, #barra, #topo .titulo, #status, #carregando, #painelNoite, #painelScada, #legTermo, #tipCond, .alertaOp {
+  background: rgba(15, 23, 34, 0.78) !important; border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  backdrop-filter: blur(10px) saturate(1.2); -webkit-backdrop-filter: blur(10px) saturate(1.2); }
+.painel header, #painelScada header { letter-spacing: .02em; text-transform: none; background: linear-gradient(180deg, rgba(255,255,255,.05), transparent); }
+#barra button.ativo { background: rgba(47,155,255,.18); border-color: #4cc3ff; box-shadow: 0 0 10px rgba(76,195,255,.35), inset 0 0 8px rgba(76,195,255,.15); }
+#barra button .ic { filter: drop-shadow(0 0 3px rgba(255,255,255,.15)); }
+.alertaOp.erro { border-color: #ff6b6b !important; box-shadow: 0 0 22px rgba(255,59,48,.55); background: rgba(120,10,10,.82) !important; }
+.alertaOp.aviso { border-color: #ffc04d !important; box-shadow: 0 0 18px rgba(255,176,0,.45); background: rgba(110,60,0,.82) !important; }
+.alertaOp.info { border-color: #4cc3ff !important; box-shadow: 0 0 18px rgba(76,195,255,.4); }
+.chip.fech { box-shadow: 0 0 6px rgba(224,72,72,.6); } .chip.abe { box-shadow: 0 0 6px rgba(52,193,90,.55); }
+.etq { background: rgba(15,23,34,.72); backdrop-filter: blur(4px); }
