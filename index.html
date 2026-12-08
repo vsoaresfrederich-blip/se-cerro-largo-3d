@@ -40,6 +40,13 @@
     <div id="props"><p class="vazio">Clique em uma peça do modelo.</p></div>
   </aside>
 
+  <aside id="painelManobra" class="painel oculto">
+    <header>Manobras · SE Cerro Largo 69 / 23,1 kV<button class="fechar" title="Fechar">×</button></header>
+    <div id="corpoManobra"></div>
+  </aside>
+  <div id="alertaOp" class="alertaOp oculto"></div>
+  <div id="tipCond" class="oculto"></div>
+
   <div id="painelNoite" class="oculto">
     <b>Modo noite – iluminação de pátio</b>
     <div id="infoNoite"></div>
@@ -65,8 +72,8 @@
     <button id="btAudio" title="Ligar / desligar áudio"><span class="ic">🔇</span><span>Áudio</span></button>
     <button id="btNoite" title="Noite: refletores ligados (EM-017 / MC-016)"><span class="ic">☀️</span><span>Noite</span></button>
     <button id="btGrama" title="Mostrar / ocultar grama"><span class="ic">🌿</span><span>Grama</span></button>
-    <button id="btDJ" class="oculto" title="Simular manobra dos disjuntores 69 kV DJ-01 e DJ-02 (som da mola e do motor)"><span class="ic">🔌</span><span>Abrir DJ 69 kV</span></button>
-    <button id="btChaves" class="oculto" title="Simular abertura / fechamento das chaves seccionadoras (com arco elétrico)"><span class="ic">⚡</span><span>Abrir chaves</span></button>
+    <button id="btManobra" title="Manobras: seletor de vão AT / MT, disjuntores e chaves com intertravamento"><span class="ic">⚡</span><span>Manobras</span></button>
+    <button id="btEtiquetas" title="Mostrar / ocultar as etiquetas de estado dos equipamentos"><span class="ic">🏷️</span><span>Etiquetas</span></button>
     <button id="btLeve" title="Modo leve: menos sombras e efeitos, para computadores mais fracos"><span class="ic">🪶</span><span>Leve</span></button>
     <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
   </nav>

@@ -81,3 +81,56 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1014; col
   box-shadow: 0 2px 6px rgba(0,0,0,.35); pointer-events: none; }
 .rotuloDJ.fechado { background: rgba(200, 30, 30, .92); }
 .rotuloDJ.aberto { background: rgba(25, 140, 55, .92); }
+
+/* ---------- Etapa 1: simulador operativo ---------- */
+#painelManobra { width: 360px; display: flex; flex-direction: column; }
+#corpoManobra { overflow-y: auto; padding: 10px 12px; font-size: 13px; }
+#corpoManobra .abas { display: flex; gap: 6px; margin-bottom: 8px; }
+#corpoManobra button { background: rgba(255,255,255,.07); color: var(--texto, #e8edf2); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 6px; padding: 5px 9px; cursor: pointer; font: inherit; }
+#corpoManobra button:hover:not(:disabled) { border-color: #4cc3ff; }
+#corpoManobra button:disabled { opacity: .45; cursor: default; }
+#corpoManobra button.ativo { background: #1f6fb2; border-color: #4cc3ff; }
+#corpoManobra .abas button { flex: 1; font-weight: 700; }
+#corpoManobra .vaos { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+#corpoManobra .vaos button { font-size: 12px; }
+#corpoManobra .alim { display: flex; gap: 6px; align-items: center; width: 100%; color: var(--suave); font-size: 12px; }
+#corpoManobra select { flex: 1; background: #1b2633; color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 4px; }
+#corpoManobra .vaoAtual h4 { margin: 6px 0 8px; font-size: 14px; }
+#corpoManobra .vaoAtual h4 small { color: #f0b429; font-weight: 400; font-size: 11px; }
+#corpoManobra .acoes { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+#corpoManobra .acoes button { flex: 1; font-weight: 700; padding: 8px; }
+#corpoManobra button.verm { background: rgba(211,32,32,.35); border-color: #e04848; }
+#corpoManobra button.verde { background: rgba(30,158,58,.35); border-color: #34c15a; }
+#corpoManobra .nota { color: #f0b429; font-size: 12px; }
+#corpoManobra .linha { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+#corpoManobra .linha b.en { color: #ff5a4f; } #corpoManobra .linha b.de { color: #3ddc84; }
+#corpoManobra table.eqs { width: 100%; border-collapse: collapse; }
+#corpoManobra table.eqs td { border-top: 1px solid rgba(255,255,255,.08); padding: 5px 2px; vertical-align: middle; }
+#corpoManobra table.eqs td small { display: block; color: var(--suave); font-size: 10.5px; }
+#corpoManobra table.eqs td:nth-child(2) { white-space: nowrap; }
+.chip { font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 10px; }
+.chip.fech { background: rgba(211,32,32,.8); } .chip.abe { background: rgba(30,158,58,.8); } .chip.mov { background: rgba(240,180,41,.85); color: #111; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-left: 5px; vertical-align: middle; }
+.dot.en { background: #ff3b30; box-shadow: 0 0 6px #ff3b30; } .dot.de { background: #2ecc71; } .dot.at { background: #ffd400; box-shadow: 0 0 6px #ffd400; }
+#corpoManobra .leg { color: var(--suave); font-size: 11px; margin-top: 8px; }
+.alertaOp { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); max-width: min(760px, 92vw); z-index: 30;
+  padding: 12px 18px; border-radius: 10px; font-weight: 700; font-size: 14px; color: #fff; cursor: pointer;
+  box-shadow: 0 6px 24px rgba(0,0,0,.45); backdrop-filter: blur(8px); text-align: center; }
+.alertaOp.erro { background: rgba(190,20,20,.9); border: 1px solid #ff6b6b; animation: pisca 0.5s 3; }
+.alertaOp.aviso { background: rgba(200,120,0,.92); border: 1px solid #ffc04d; }
+.alertaOp.info { background: rgba(20,70,120,.9); border: 1px solid #4cc3ff; }
+@keyframes pisca { 50% { filter: brightness(1.5); } }
+#tipCond { position: fixed; z-index: 25; pointer-events: none; background: rgba(15,23,34,.9); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 8px; padding: 6px 10px; font-size: 12px; color: #e8edf2; display: flex; flex-direction: column; gap: 2px; }
+#tipCond span { font-weight: 800; } #tipCond .energizado { color: #ff5a4f; } #tipCond .desenergizado { color: #3ddc84; }
+#tipCond .aterrado { color: #ffd400; } #tipCond .curto { color: #ff4dff; }
+.etq { pointer-events: none; font: 600 10px/1.15 system-ui, sans-serif; color: #fff; background: rgba(15,23,34,.82);
+  border: 1px solid rgba(255,255,255,.18); border-left: 4px solid #888; border-radius: 5px; padding: 2px 6px; white-space: nowrap;
+  display: flex; flex-direction: column; align-items: flex-start; }
+.etq b { font-size: 10.5px; } .etq span { font-size: 9.5px; } .etq i { font-style: normal; font-size: 9px; opacity: .9; }
+.etq.fech { border-left-color: #e04848; } .etq.abe { border-left-color: #34c15a; } .etq.mov { border-left-color: #f0b429; }
+.etq.en i { color: #ff7a70; } .etq.de i { color: #6be39a; } .etq.at i { color: #ffe066; }
+.etq.sel { border-color: #4cc3ff; box-shadow: 0 0 8px rgba(76,195,255,.6); }
+.etq.tr { font-size: 12px; padding: 4px 9px; border-left-width: 5px; }
+.etq.tr b { font-size: 12.5px; } .etq.tr.en { border-left-color: #ff3b30; } .etq.tr.de { border-left-color: #2ecc71; }

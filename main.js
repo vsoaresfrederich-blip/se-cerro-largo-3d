@@ -52,7 +52,7 @@ async function acharBase() {
 // ---------------------------------------------------------------- cena
 const app = $('app');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-let PR_MAX = 1.25;   // limite de resolução (desempenho)
+let PR_MAX = 1.5;   // limite de resolução (desempenho)
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, PR_MAX));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -235,7 +235,7 @@ function carregaComProgresso(fn) {
 function montaModelo(raiz) {
   if (typeof luzesNoite !== 'undefined' && luzesNoite) { luzesNoite.parent?.remove(luzesNoite); luzesNoite = null; if (noite) { noite = false; } }
   if (modelo) { scene.remove(modelo); modelo.traverse((o) => { if (o.isMesh) { o.geometry.disposeBoundsTree?.(); o.geometry.dispose(); } }); }
-  chaves = []; chavesAbertas = false; mesclados = new Map();
+  chaves = []; mesclados = new Map();
   modelo = raiz; objetos = []; pecas = []; chao = []; fontesHum = [];
   scene.add(modelo);
   modelo.updateMatrixWorld(true);
@@ -281,10 +281,12 @@ function montaModelo(raiz) {
   sol.target.position.copy(centro);
   orbit.target.copy(centro); orbit.maxDistance = raio * 8;
   if (!vistaInicialFeita) { vista('geral'); vistaInicialFeita = true; }
+  iniciaSim();
   preparaChaves();
   preparaDisjuntores();
   criaGrama(caixa);
   mesclaEstaticos();
+  preparaSimulador();
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
@@ -515,6 +517,7 @@ function seleciona(o) {
   });
   document.querySelector(`#arvore .item[data-uuid="${peca.uuid}"]`)?.classList.add('sel');
   mostraProps(peca);
+  if (peca.userData.elem && ELEM[peca.userData.elem]) selecionaVao(ELEM[peca.userData.elem].vao);
 }
 function mostraProps(o) {
   const el = $('props');
@@ -652,7 +655,7 @@ $('btAudio').addEventListener('click', async () => {
   await listener.context.resume(); await preparaAudio();
   audioLigado = !audioLigado;
   if (audioLigado) { humSons.forEach((s) => s.play()); } else { humSons.forEach((s) => s.isPlaying && s.stop()); }
-  atualizaAmbiente();
+  atualizaAmbiente(); atualizaSomTR(true);
   $('btAudio').querySelector('.ic').textContent = audioLigado ? '🔊' : '🔇';
   $('btAudio').classList.toggle('ativo', audioLigado);
 });
@@ -751,8 +754,13 @@ function mesclaEstaticos() {
   for (const o of objetos) {
     if (!o.isMesh || o.userData.animado || Array.isArray(o.material) || !o.geometry.index) continue;
     const peca = o.userData.peca || o, g = grupoDe(peca);
-    const k = g + '|' + o.material.uuid + '|' + Object.keys(o.geometry.attributes).sort().join(',');
-    if (!lotes.has(k)) lotes.set(k, { g, mat: o.material, itens: [] });
+    if (o.userData.semSombra === undefined) {
+      if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+      const nm = peca.userData.info?.nome || '';
+      o.userData.semSombra = o.geometry.boundingSphere.radius < 0.35 || /^(J|T|CC|LUG|DT|C69|C25|B25|B69|CA0\d|ISO|SUP|EM|TAM|T90|TA|ATR|ELD|ENG|FUS)-/.test(nm);
+    }
+    const k = g + '|' + o.material.uuid + '|' + Object.keys(o.geometry.attributes).sort().join(',') + '|' + (o.userData.semSombra ? 's' : 'c');
+    if (!lotes.has(k)) lotes.set(k, { g, mat: o.material, itens: [], semSombra: o.userData.semSombra });
     lotes.get(k).itens.push(o);
   }
   let n = 0, antes = 0;
@@ -768,7 +776,7 @@ function mesclaEstaticos() {
     });
     const mg = mergeGeometries(geos, false); geos.forEach((x) => x.dispose());
     if (!mg) continue;
-    const m = new THREE.Mesh(mg, L.mat); m.castShadow = true; m.receiveShadow = true; m.name = 'mescla · ' + L.g;
+    const m = new THREE.Mesh(mg, L.mat); m.castShadow = !L.semSombra; m.receiveShadow = true; m.name = 'mescla · ' + L.g;
     m.userData.mescla = true; modelo.add(m); n++;
     if (!mesclados.has(L.g)) mesclados.set(L.g, { malhas: [], itens: [], solto: false });
     const r = mesclados.get(L.g); r.malhas.push(m); r.itens.push(...L.itens);
@@ -810,14 +818,15 @@ function contaFps(dt) {
   }
 }
 
-// ---------------------------------------------------------------- chaves seccionadoras (abrir / fechar com arco elétrico)
-// 69 kV (SC-xx.Fn / SL-xx.Fn, SE69_SC/SL_69kV_polo): abertura central – a lâmina gira 90° em torno da coluna central
-//   e abre os dois contatos (2 arcos por polo).
-// 23 kV (CHT-xx.A/B/C, chaves tripolares): abertura vertical – a lâmina gira ~75° na articulação; nas chaves
-//   invertidas (lâmina abaixo dos isoladores) ela cai para baixo. 1 arco por polo, no contato da ponta.
-// A lâmina é o maior pedaço de alumínio do polo; é separada da malha original na carga do modelo.
-let chaves = [], chavesAbertas = false, operando = false;
+// ================================================================ SIMULADOR OPERATIVO (Etapa 1 do roteiro)
+// Seletor de vãos AT/MT, motor de topologia (energizado / desenergizado / aterrado), intertravamentos,
+// lâmina de terra automática, etiquetas 3D, tooltip dos condutores e sons procedurais (Web Audio).
+// TOPOLOGIA: 69 kV confirmada pelo usuário em 08/12/2026; MT pelo unifilar de operação CLA-EL-086 (enviado em 08/12).
+// Para corrigir, altere só a tabela "ELEMENTOS" e a função noDoCondutor().
+const KV_AT = '69 kV', KV_MT = '23,1 kV';
 const _v = new THREE.Vector3();
+
+// ---------------------------------------------------------------- geometria: separar lâminas das chaves
 function componentesTri(geo) {
   const pos = geo.attributes.position, idx = geo.index.array, nv = pos.count, pai = new Int32Array(nv);
   for (let i = 0; i < nv; i++) pai[i] = i;
@@ -850,50 +859,96 @@ function separaTri(geo, tris) {
   nova.computeBoundsTree();
   return nova;
 }
+const ehMat = (x, re) => re.test(x.userData.matNome || x.material?.name || '');
+
+// Tipos de polo animado:
+//  'rot'  – SC/SL 69 kV, abertura central: lâmina gira 90° na coluna do meio (2 contatos)
+//  'vert' – CHT tripolares 23,1 kV, abertura vertical ~75° (invertidas abrem para baixo)
+//  'faca' – CHMT (chave faca GTMS/CFSE) 23,1 kV: lâmina inclinada gira 65° na articulação de baixo
+//  Lâmina de terra das SL: haste de aço vertical na ponta do polo (lado do DJ) – deita 90° quando aberta.
+let chaves = [];
 function preparaChaves() {
   chaves = [];
-  const re = /^(S[CL]-\d+)\.F\d$|^(CHT-[A-Z0-9]+)\.[ABC]$/;
+  const re = /^(S[CL]-\d+)\.F\d$|^(CHT-[A-Z0-9]+)\.[ABC]$|^(CHMT-[A-Z0-9]+-[LR])\.[ABC]$/;
+  const up = new THREE.Vector3(0, 1, 0);
   for (const peca of pecas) {
     const nome = peca.userData.info?.nome || '', m = nome.match(re);
     if (!m) continue;
+    const tipo = m[1] ? 'rot' : m[2] ? 'vert' : 'faca', grupo = m[1] || m[2] || m[3];
     const malhas = []; peca.traverse((x) => x.isMesh && malhas.push(x));
-    const alu = malhas.find((x) => /alumin/i.test(x.userData.matNome || x.material?.name || ''));
+    const alu = malhas.find((x) => ehMat(x, /alumin/i));
     if (!alu || !alu.geometry.index) continue;
-    const porc = malhas.find((x) => /porcelana/i.test(x.userData.matNome || x.material?.name || ''));
+    const porc = malhas.find((x) => ehMat(x, /porcelana/i));
     let lam = null; const comps = [];
     for (const c of componentesTri(alu.geometry)) {
-      const b = caixaTri(alu.geometry, c), s = b.getSize(new THREE.Vector3()), L = Math.max(s.x, s.z);
+      const b = caixaTri(alu.geometry, c), s = b.getSize(new THREE.Vector3());
+      const L = tipo === 'faca' ? s.length() : Math.max(s.x, s.z);
       comps.push({ c, b, L });
       if (!lam || L > lam.L) lam = { c, b, s, L };
     }
     if (!lam || lam.L < 0.25) continue;
-    // a lâmina pode vir em mais de um sólido sobreposto (contatos, chapas): leva junto tudo que está dentro dela
+    const caixaPolo = new THREE.Box3(); comps.forEach((k) => caixaPolo.union(k.b));
     const caixaLam = lam.b.clone().expandByScalar(0.015), tris = [];
     for (const k of comps) if (k === lam || caixaLam.containsBox(k.b)) tris.push(...k.c);
     const geoLam = separaTri(alu.geometry, tris);
-    const eixoX = lam.s.x >= lam.s.z, d = new THREE.Vector3(eixoX ? 1 : 0, 0, eixoX ? 0 : 1);
     const cen = lam.b.getCenter(new THREE.Vector3());
-    const ponta0 = cen.clone().addScaledVector(d, -lam.L / 2), ponta1 = cen.clone().addScaledVector(d, lam.L / 2);
-    const rot = !!m[1];                                   // 69 kV = rotativa central
     let piv, eixo, ang, contatos;
-    if (rot) { piv = cen; eixo = new THREE.Vector3(0, 1, 0); ang = Math.PI / 2; contatos = [ponta0, ponta1]; }
-    else {
-      piv = ponta0; eixo = new THREE.Vector3(-d.z, 0, d.x); ang = THREE.MathUtils.degToRad(75); contatos = [ponta1];
-      let invertida = false;
-      if (porc) { porc.geometry.computeBoundingBox(); invertida = porc.geometry.boundingBox.getCenter(new THREE.Vector3()).y > cen.y + 0.02; }
-      const teste = d.clone().applyAxisAngle(eixo, 0.4);
-      if ((teste.y > 0) === invertida) ang = -ang;     // invertida: a ponta desce; normal: sobe
+    if (tipo === 'faca') {
+      const p = geoLam.attributes.position; let y0 = Infinity, y1 = -Infinity;
+      for (let i = 0; i < p.count; i++) { y0 = Math.min(y0, p.getY(i)); y1 = Math.max(y1, p.getY(i)); }
+      const baixo = new THREE.Vector3(), topo = new THREE.Vector3(); let nb = 0, nt = 0;
+      for (let i = 0; i < p.count; i++) { _v.fromBufferAttribute(p, i);
+        if (_v.y < y0 + 0.03) { baixo.add(_v); nb++; } if (_v.y > y1 - 0.03) { topo.add(_v); nt++; } }
+      baixo.divideScalar(nb || 1); topo.divideScalar(nt || 1);
+      const h = topo.clone().sub(baixo); h.y = 0;
+      if (h.lengthSq() < 1e-4) h.set(1, 0, 0);
+      h.normalize();
+      piv = baixo; eixo = up.clone().cross(h).normalize(); ang = THREE.MathUtils.degToRad(65); contatos = [topo];
+    } else {
+      const eixoX = lam.s.x >= lam.s.z, d = new THREE.Vector3(eixoX ? 1 : 0, 0, eixoX ? 0 : 1);
+      const ponta0 = cen.clone().addScaledVector(d, -lam.L / 2), ponta1 = cen.clone().addScaledVector(d, lam.L / 2);
+      if (tipo === 'rot') { piv = cen; eixo = up.clone(); ang = Math.PI / 2; contatos = [ponta0, ponta1]; }
+      else {
+        piv = ponta0; eixo = new THREE.Vector3(-d.z, 0, d.x); ang = THREE.MathUtils.degToRad(75); contatos = [ponta1];
+        let invertida = false;
+        if (porc) { porc.geometry.computeBoundingBox(); invertida = porc.geometry.boundingBox.getCenter(new THREE.Vector3()).y > cen.y + 0.02; }
+        const teste = d.clone().applyAxisAngle(eixo, 0.4);
+        if ((teste.y > 0) === invertida) ang = -ang;
+      }
     }
     const pivo = new THREE.Object3D(); pivo.position.copy(piv); alu.add(pivo);
     const lm = new THREE.Mesh(geoLam, alu.material); lm.position.copy(piv).negate(); pivo.add(lm);
     lm.castShadow = true; lm.receiveShadow = true;
     lm.userData = { peca, animado: true, matNome: alu.userData.matNome };
     objetos.push(lm);
-    chaves.push({ grupo: m[1] || m[2], nome, alu, pivo, eixo, ang, contatos, t: 0, alvo: 0, arco: 0, lam: lm });
+    const ch = { grupo, nome, tipo, alu, pivo, eixo, ang, contatos, t: 0, alvo: 0, lam: lm, arcoForca: 0, arcoEm: -1, arco: 0, terra: null };
+    // lâmina de terra (só nas SL): haste vertical de aço na ponta do polo
+    if (grupo.startsWith('SL-')) {
+      const aco = malhas.find((x) => ehMat(x, /a[cç]o/i));
+      if (aco && aco.geometry.index) {
+        let haste = null;
+        for (const c of componentesTri(aco.geometry)) {
+          const b = caixaTri(aco.geometry, c), s = b.getSize(new THREE.Vector3());
+          if (s.y > 0.5 && s.x < 0.15 && s.z < 0.15 && (!haste || s.y > haste.s.y)) haste = { c, b, s };
+        }
+        if (haste) {
+          const geoT = separaTri(aco.geometry, haste.c);
+          const hc = haste.b.getCenter(new THREE.Vector3()), base = new THREE.Vector3(hc.x, haste.b.min.y, hc.z);
+          const cp = caixaPolo.getCenter(new THREE.Vector3()), d = new THREE.Vector3(hc.x - cp.x, 0, hc.z - cp.z);
+          if (Math.abs(d.x) >= Math.abs(d.z)) d.set(Math.sign(d.x) || 1, 0, 0); else d.set(0, 0, Math.sign(d.z) || 1);
+          const pT = new THREE.Object3D(); pT.position.copy(base); aco.add(pT);
+          const mT = new THREE.Mesh(geoT, aco.material); mT.position.copy(base).negate(); pT.add(mT);
+          mT.castShadow = true; mT.userData = { peca, animado: true, matNome: aco.userData.matNome }; objetos.push(mT);
+          ch.terra = { pivo: pT, eixo: up.clone().cross(d).normalize(), ang: Math.PI / 2, t: 1, alvo: 1 };
+          pT.quaternion.setFromAxisAngle(ch.terra.eixo, ch.terra.ang);      // começa aberta (deitada)
+        }
+      }
+    }
+    chaves.push(ch);
   }
-  $('btChaves').classList.toggle('oculto', !chaves.length);
 }
-// arco elétrico: faíscas (linhas em zigue-zague), brilho azulado e 2 luzes reaproveitadas
+
+// ---------------------------------------------------------------- arco elétrico (visual)
 const texBrilho = (() => {
   const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
   const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
@@ -917,87 +972,254 @@ function desenhaArco(a, p0, p1, forca) {
   for (const [ln, amp] of [[a.l1, 0.06], [a.l2, 0.12]]) {
     const arr = ln.geometry.attributes.position.array, N = arr.length / 3, d = p0.distanceTo(p1);
     for (let i = 0; i < N; i++) {
-      const t = i / (N - 1), bojo = Math.sin(Math.PI * t) * (0.15 + d * 0.35);       // o arco sobe (ar quente)
-      arr[i * 3] = p0.x + (p1.x - p0.x) * t + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
-      arr[i * 3 + 1] = p0.y + (p1.y - p0.y) * t + bojo + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
-      arr[i * 3 + 2] = p0.z + (p1.z - p0.z) * t + (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
+      const t = i / (N - 1), bojo = Math.sin(Math.PI * t) * (0.15 + d * 0.35);
+      const r = () => (i && i < N - 1 ? (Math.random() - 0.5) * amp * (1 + d) : 0);
+      arr[i * 3] = p0.x + (p1.x - p0.x) * t + r();
+      arr[i * 3 + 1] = p0.y + (p1.y - p0.y) * t + bojo + r();
+      arr[i * 3 + 2] = p0.z + (p1.z - p0.z) * t + r();
     }
     ln.geometry.attributes.position.needsUpdate = true; ln.material.opacity = forca * (0.7 + Math.random() * 0.3); ln.visible = true;
   }
   a.sp.position.copy(p0).lerp(p1, 0.5); a.sp.position.y += 0.1;
   const e = (0.6 + p0.distanceTo(p1) * 1.5) * (0.7 + Math.random() * 0.6) * forca; a.sp.scale.set(e, e, e); a.sp.visible = true;
 }
-let bufArco = null;
-function somArcoProcedural() {
-  const ctx = listener.context, sr = ctx.sampleRate, n = Math.floor(sr * 1.1), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
-  let lp = 0, hp = 0, prev = 0, crep = 0;
-  for (let i = 0; i < n; i++) {
-    const t = i / sr, w = Math.random() * 2 - 1;
-    lp += 0.08 * (w - lp); hp = w - prev; prev = w;
-    if (Math.random() < 0.002) crep = 1; crep *= 0.995;                          // estalos
-    const estalo = w * Math.exp(-t / 0.012) * 1.2;                               // estouro na separação dos contatos
-    const zumb = (((t * 120) % 1) * 2 - 1) * 0.5 + Math.sin(2 * Math.PI * 240 * t) * 0.3; // zumbido 60 Hz (2ª/4ª harmônica)
-    const env = Math.exp(-t / 0.32) * (0.8 + 0.2 * Math.sin(2 * Math.PI * 9 * t));
-    d[i] = estalo + env * (zumb * 0.35 + hp * 0.35 * (0.4 + crep) + lp * 0.5);
-  }
-  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i])); for (let i = 0; i < n; i++) d[i] *= 0.9 / mx;
+
+// ---------------------------------------------------------------- sons procedurais (Web Audio, sem arquivos)
+function bufferDe(seg, fn) {
+  const ctx = listener.context, sr = ctx.sampleRate, n = Math.floor(sr * seg), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
+  fn(d, sr);
+  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i]));
+  if (mx > 0) for (let i = 0; i < n; i++) d[i] *= 0.92 / mx;
   return b;
 }
-const fontesSomArco = new Map();
-function tocaArco(grupo, onde) {
+function passaFaixa(x, sr, f0, Q) {           // biquad passa-faixa (RBJ), em lote
+  const w = 2 * Math.PI * f0 / sr, al = Math.sin(w) / (2 * Q), a0 = 1 + al;
+  const b0 = al / a0, b2 = -al / a0, a1 = -2 * Math.cos(w) / a0, a2 = (1 - al) / a0;
+  const y = new Float32Array(x.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) { const v = b0 * x[i] + b2 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
+  return y;
+}
+const SONS = {};
+function som(nome) {
+  if (SONS[nome]) return SONS[nome];
+  let b;
+  if (nome === 'arco') {
+    // arco: estalos de alta tensão modulados em 120 Hz, filtro passa-faixa ~1800 Hz + estouro inicial
+    b = bufferDe(1.0, (d, sr) => {
+      const n = d.length, ru = new Float32Array(n); let crep = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr; if (Math.random() < 0.004) crep = 1; crep *= 0.993;
+        const mod = Math.pow(Math.abs(Math.sin(2 * Math.PI * 60 * t)), 3);          // 120 Hz
+        ru[i] = (Math.random() * 2 - 1) * (0.35 + crep) * (0.25 + mod);
+      }
+      const bp = passaFaixa(ru, sr, 1800, 1.1);
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, env = Math.exp(-t / 0.38);
+        d[i] = bp[i] * env * 2.2 + (Math.random() * 2 - 1) * Math.exp(-t / 0.01) * 1.3 + Math.sin(2 * Math.PI * 120 * t) * env * 0.18;
+      }
+    });
+  } else if (nome === 'djAbre' || nome === 'djFecha') {
+    // disjuntor pesado, 3 camadas: (1) disparo da mola 18 ms; (2) "thump" 165→34 Hz saturado; (3) ressonância 310/575 Hz ~350 ms
+    const k = nome === 'djFecha' ? 0.86 : 1;                  // fechamento um pouco mais grave
+    b = bufferDe(0.75, (d, sr) => {
+      const n = d.length, imp = new Float32Array(n); let prev = 0, fase = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1;
+        const c1 = t < 0.018 ? (w - prev) * (1 - t / 0.018) * 1.1 : 0; prev = w;
+        const f = (34 + (165 - 34) * Math.exp(-t / 0.035)) * k; fase += 2 * Math.PI * f / sr;
+        const c2 = Math.tanh(1.8 * Math.sin(fase) * Math.exp(-t / 0.13)) * 0.95;
+        imp[i] = t < 0.006 ? w : 0;
+        d[i] = c1 + c2;
+      }
+      const r1 = passaFaixa(imp, sr, 310 * k, 9), r2 = passaFaixa(imp, sr, 575 * k, 11);
+      for (let i = 0; i < n; i++) { const t = i / sr, env = Math.exp(-t / 0.11); d[i] += (r1[i] * 3.2 + r2[i] * 2.4) * env; }
+    });
+  } else if (nome === 'molaDJ') {
+    // motor de carregamento da mola do disjuntor (~8 s)
+    b = bufferDe(8.0, (d, sr) => { let lp = 0; const dur = 8.0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1; lp += 0.05 * (w - lp);
+        const sobe = Math.min(1, t / 0.35), f = 95 + 25 * sobe, env = sobe * (t < dur - 0.6 ? 1 : Math.max(0, (dur - 0.45 - t) / 0.15));
+        const cat = ((t * 14) % 1) < 0.08 ? w * 0.5 : 0;
+        d[i] = env * ((((t * f) % 1) * 2 - 1) * 0.25 + Math.sin(2 * Math.PI * f * 2 * t) * 0.2 + lp * 0.8 + cat * 0.6);
+        const tc = t - (dur - 0.42); if (tc > 0) d[i] += w * Math.exp(-tc / 0.01) * 0.9 + Math.sin(2 * Math.PI * 1900 * tc) * Math.exp(-tc / 0.06) * 0.4;
+      } });
+  } else if (nome === 'motorChave' || nome === 'motorTerra') {
+    // acionamento motorizado da seccionadora: motor + engrenagens + estalo metálico no fim de curso
+    const dur = nome === 'motorChave' ? 3.0 : 1.8;
+    b = bufferDe(dur + 0.35, (d, sr) => { let lp = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / sr, w = Math.random() * 2 - 1; lp += 0.04 * (w - lp);
+        const env = Math.min(1, t / 0.18) * (t < dur - 0.05 ? 1 : Math.max(0, 1 - (t - dur + 0.05) / 0.05));
+        const f = 78 + 6 * Math.min(1, t / 0.4);
+        const dente = 0.6 + 0.4 * Math.abs(Math.sin(Math.PI * 22 * t));
+        d[i] = env * ((((t * f) % 1) * 2 - 1) * 0.22 * dente + Math.sin(2 * Math.PI * f * 4 * t) * 0.12 + lp * 0.5);
+        const tc = t - dur; if (tc > 0) d[i] += w * Math.exp(-tc / 0.008) * 1.1 + (Math.sin(2 * Math.PI * 1320 * tc) + 0.6 * Math.sin(2 * Math.PI * 2650 * tc)) * Math.exp(-tc / 0.07) * 0.6;
+      } });
+  } else if (nome === 'bip') {
+    b = bufferDe(0.42, (d, sr) => { for (let i = 0; i < d.length; i++) { const t = i / sr;
+      const on = (t < 0.13) || (t > 0.21 && t < 0.34); d[i] = on ? Math.sin(2 * Math.PI * 1046 * t) * 0.8 + Math.sin(2 * Math.PI * 2092 * t) * 0.15 : 0; } });
+  }
+  return (SONS[nome] = b);
+}
+const fontesPos = new Map();
+function tocaEm(nome, chave, onde, vol = 1, ref = 12) {
   try {
     listener.context.resume();
-    bufArco = bufArco || somArcoProcedural();
-    let s = fontesSomArco.get(grupo);
-    if (!s) { s = new THREE.PositionalAudio(listener); s.setBuffer(bufArco); s.setRefDistance(12); s.setRolloffFactor(0.7); s.setVolume(1.0);
-      const o = new THREE.Object3D(); o.position.copy(onde); scene.add(o); o.add(s); fontesSomArco.set(grupo, s); }
-    if (s.isPlaying) s.stop(); s.setPlaybackRate(0.92 + Math.random() * 0.16); s.play();
-  } catch (e) { console.warn('som do arco', e); }
+    const k = chave + '|' + nome;
+    let s = fontesPos.get(k);
+    if (!s) { s = new THREE.PositionalAudio(listener); s.setBuffer(som(nome)); s.setRefDistance(ref); s.setRolloffFactor(0.8);
+      const o = new THREE.Object3D(); o.position.copy(onde); scene.add(o); o.add(s); fontesPos.set(k, s); }
+    s.setVolume(vol);
+    if (s.isPlaying) s.stop(); s.play();
+  } catch (e) { console.warn('som', nome, e); }
 }
-function operaChaves() {
-  if (!chaves.length || operando) return;
-  const abrir = !chavesAbertas; chavesAbertas = abrir; operando = true;
-  const grupos = [...new Set(chaves.map((c) => c.grupo))];
-  grupos.forEach((g, i) => setTimeout(() => {
-    const cs = chaves.filter((c) => c.grupo === g);
-    cs.forEach((c) => { c.alvo = abrir ? 1 : 0; if (abrir) c.arco = 0.55 + Math.random() * 0.15; });
-    if (abrir) { const p = cs[0].alu.localToWorld(cs[0].contatos[0].clone()); tocaArco(g, p); }
-    if (i === grupos.length - 1) setTimeout(() => (operando = false), 1500);
-  }, i * 700));
-  $('btChaves').querySelector('span:last-child').textContent = abrir ? 'Fechar chaves' : 'Abrir chaves';
-  $('btChaves').classList.toggle('ativo', abrir);
-  status(abrir ? `Abrindo ${grupos.length} seccionadoras (${chaves.length} polos)…` : 'Fechando as seccionadoras…');
-}
-$('btChaves').addEventListener('click', operaChaves);
-function animaChaves(dt) {
-  if (!chaves.length) return;
-  let nA = 0, li = 0; const ativos = [];
-  for (const c of chaves) {
-    if (c.t !== c.alvo) {
-      c.t = THREE.MathUtils.clamp(c.t + (c.alvo > c.t ? 1 : -1) * dt / 1.3, 0, 1);
-      const e = c.t * c.t * (3 - 2 * c.t);
-      c.pivo.quaternion.setFromAxisAngle(c.eixo, e * c.ang);
-    }
-    if (c.arco > 0) {
-      c.arco -= dt; const forca = Math.min(1, c.arco / 0.25);
-      for (const pt of c.contatos) {
-        const fixo = c.alu.localToWorld(pt.clone()), movel = c.lam.localToWorld(pt.clone());
-        if (fixo.distanceTo(movel) < 0.004) continue;
-        desenhaArco(pegaArco(nA++), fixo, movel, forca);
-        if (!ativos.find((q) => q.g === c.grupo)) ativos.push({ g: c.grupo, p: fixo, f: forca });
-      }
-    }
-  }
-  for (let i = nA; i < poolArco.length; i++) { poolArco[i].l1.visible = poolArco[i].l2.visible = poolArco[i].sp.visible = false; }
-  luzesArco.forEach((l, i) => { const a = ativos[i]; if (a) { l.position.copy(a.p); l.intensity = (noite ? 25 : 60) * a.f * (0.5 + Math.random()); } else l.intensity = 0; });
+function bip() {
+  try { listener.context.resume(); const s = new THREE.Audio(listener); s.setBuffer(som('bip')); s.setVolume(0.5); s.play(); } catch (e) { /* sem áudio */ }
 }
 
-// ---------------------------------------------------------------- disjuntores 69 kV (DJ-01 / DJ-02, Siemens 3AP1FG)
-// O disjuntor é a SF6 com câmara fechada: a manobra não tem peça móvel visível nem arco externo.
-// A simulação mostra o que se vê/ouve em campo: o "estalo" da mola liberando os contatos, o tranco do equipamento,
-// o indicador de posição no armário (I vermelho = fechado / O verde = aberto), o indicador de mola e,
-// depois do fechamento, o motor recarregando a mola de fechamento (~8 s).
-let disjuntores = [], djFechados = true, djOperando = false;
+// ---------------------------------------------------------------- topologia
+// Nós elétricos: LINHA (LT 69 kV remota) · B69 (barra 69 kV) · TR0nH/TR0nX (lados 69 / 23,1 kV dos trafos)
+// BP / BT (barras principal e de transferência 23,1 kV) e trechos internos de cada vão.
+// tipo: DJ = disjuntor · SC = seccionadora em série · SL = seccionadora com lâmina de terra · BY = chave de by-pass
+// dj = disjuntor que precisa estar ABERTO para manobrar a chave (manobra sem carga); terra = nó aterrado pela LT.
+const VAOS = [
+  { id: 'LT', setor: 'AT', nome: 'Bay de LT 69 kV' },
+  { id: 'AT1', setor: 'AT', nome: 'Módulo AT TR-01' },
+  { id: 'AT2', setor: 'AT', nome: 'Módulo AT TR-02 (reserva)' },
+  { id: 'MT1', setor: 'MT', nome: `Saída ${KV_MT} TR-01` },
+  { id: 'MT2', setor: 'MT', nome: `Saída ${KV_MT} TR-02` },
+  { id: 'TF1', setor: 'MT', nome: 'Bay de Transferência – seção 1 (GT2)' },
+  { id: 'TF2', setor: 'MT', nome: 'Bay de Transferência – seção 2 (TRANSF)' },
+  { id: 'IB', setor: 'MT', nome: 'Interbarras IB_P2-P1' },
+  { id: 'AL21', setor: 'MT', alim: true, nome: 'Alimentador CLA21 (AL21)' },
+  { id: 'AL22', setor: 'MT', alim: true, nome: 'Alimentador CLA22 (AL22)' },
+  { id: 'AL23', setor: 'MT', alim: true, nome: 'Alimentador CLA23 (AL23)' },
+  { id: 'AL24', setor: 'MT', alim: true, nome: 'Alimentador CLA24 (AL24)' },
+  { id: 'RL03', setor: 'MT', alim: true, nome: 'Alimentador CLA14 (RL-03)' },
+  { id: 'RL04', setor: 'MT', alim: true, nome: 'Alimentador CLA13 (RL-04)' },
+  { id: 'RL05', setor: 'MT', alim: true, nome: 'Alimentador CLA12 (RL-05)' },
+  { id: 'RL06', setor: 'MT', alim: true, nome: 'Alimentador CLA11 (RL-06)' },
+  { id: 'RL07', setor: 'MT', alim: true, nome: 'Banco de capacitores BC1 (RL-07)' },
+];
+const ELEMENTOS = [
+  // ---- Bay de LT 69 kV (confirmado)
+  ['SL-02', 'SL', 'LINHA', 'BL_A', 'LT', { dj: 'DJ-02', terra: 'BL_A', desc: 'Seccionadora de linha c/ lâmina de terra' }],
+  ['DJ-02', 'DJ', 'BL_A', 'BL_B', 'LT', { desc: 'Disjuntor 69 kV Siemens 3AP1FG' }],
+  ['SC-04', 'SC', 'BL_B', 'B69', 'LT', { dj: 'DJ-02', desc: 'Seccionadora de barra' }],
+  ['SC-05', 'BY', 'LINHA', 'B69', 'LT', { aberta: true, desc: 'Seccionadora de by-pass' }],
+  // ---- Módulo AT TR-01 (confirmado)
+  ['SC-01', 'SC', 'B69', 'T1_B', 'AT1', { dj: 'DJ-01', desc: 'Seccionadora de barra' }],
+  ['DJ-01', 'DJ', 'T1_B', 'T1_A', 'AT1', { desc: 'Disjuntor 69 kV Siemens 3AP1FG' }],
+  ['SL-01', 'SL', 'T1_A', 'TR01H', 'AT1', { dj: 'DJ-01', terra: 'T1_A', desc: 'Seccionadora do trafo c/ lâmina de terra' }],
+  ['SC-02', 'BY', 'B69', 'TR01H', 'AT1', { aberta: true, desc: 'Seccionadora de by-pass' }],
+  // ---- Módulo AT TR-02 (sem DJ 69 kV no modelo: abre-se a saída 23,1 kV antes)
+  ['SC-03', 'SC', 'B69', 'TR02H', 'AT2', { dj: 'DG-05', desc: 'Seccionadora do TR-02 (manobra com o trafo em vazio)' }],
+  // ---- MT 23,1 kV – conforme o unifilar de operação CLA-EL-086 (barra principal P + transferência T, em 2 seções)
+  //   Seção 1 (norte, barras novas do modelo): TR-01 (GTR1), AL21–AL24, TSA, transferência GT2.
+  //   Seção 2 (sul, módulos do projeto antigo): TR-02 (GTR2), CLA14/13/12/11, BC1, transferência DG-04.
+  //   Interbarras IB (24-3) liga P1–P2; a CHT-IB faz o papel da 29-102 (seccionamento da barra T).
+  ['CHMT-GTR1-R', 'SC', 'TR01X', 'G1A', 'MT1', { dj: 'DG-02', desc: 'Seccionadora lado trafo (29-xx)' }],
+  ['DG-02', 'DJ', 'G1A', 'G1B', 'MT1', { desc: 'Disjuntor geral TR-01 (52-xx, ABB)' }],
+  ['CHMT-GTR1-L', 'SC', 'G1B', 'BP1', 'MT1', { dj: 'DG-02', desc: 'Seccionadora lado barra P (29-xx)' }],
+  ['CHT-GTR1', 'BY', 'TR01X', 'BT1', 'MT1', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
+  ['CHMT-GTR2-R', 'SC', 'TR02X', 'G2A', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado trafo (29-xx)' }],
+  ['DG-05', 'DJ', 'G2A', 'G2B', 'MT2', { aberta: true, desc: 'Disjuntor geral TR-02 (52-xx, ABB) – reserva' }],
+  ['CHMT-GTR2-L', 'SC', 'G2B', 'BP2', 'MT2', { dj: 'DG-05', desc: 'Seccionadora lado barra P (29-xx)' }],
+  ['CHT-GTR2', 'BY', 'TR02X', 'BT2', 'MT2', { aberta: true, desc: 'By-pass p/ barra T (89-xx)' }],
+  ['CHMT-GT2-R', 'SC', 'BP1', 'GT2A', 'TF1', { dj: 'DG-01', desc: 'Seccionadora lado barra P' }],
+  ['DG-01', 'DJ', 'GT2A', 'GT2B', 'TF1', { aberta: true, desc: 'Disjuntor de transferência (24-x, ABB)' }],
+  ['CHMT-GT2-L', 'SC', 'GT2B', 'BT1', 'TF1', { dj: 'DG-01', desc: 'Seccionadora lado barra T' }],
+  ['DG-04', 'DJ', 'BP2', 'BT2', 'TF2', { aberta: true, desc: 'Disjuntor de transferência TRANSF (24-x, ABB) – chaves no projeto antigo' }],
+  ['CHMT-IB-R', 'SC', 'BP1', 'IBA', 'IB', { dj: 'DG-03', desc: 'Seccionadora lado P1' }],
+  ['DG-03', 'DJ', 'IBA', 'IBB', 'IB', { desc: 'Disjuntor interbarras IB_P2-P1 (24-3, ABB)' }],
+  ['CHMT-IB-L', 'SC', 'IBB', 'BP2', 'IB', { dj: 'DG-03', desc: 'Seccionadora lado P2' }],
+  ['CHT-IB', 'BY', 'BT1', 'BT2', 'IB', { aberta: true, desc: 'Seccionamento da barra T (29-102)' }],
+];
+for (const [al, dj] of [['AL21', 'RL-02'], ['AL22', 'RL-01'], ['AL23', 'AF-02'], ['AL24', 'AF-01']]) {
+  ELEMENTOS.push([`CHMT-${al}-R`, 'SC', 'BP1', `${al}A`, al, { dj, desc: 'Seccionadora lado barra P' }]);
+  ELEMENTOS.push([dj, 'DJ', `${al}A`, `${al}B`, al, { desc: `Disjuntor do alimentador CLA${al.slice(2)} (ABB)` }]);
+  ELEMENTOS.push([`CHMT-${al}-L`, 'SC', `${al}B`, al, al, { dj, desc: 'Seccionadora lado saída' }]);
+  ELEMENTOS.push([`CHT-${al}`, 'BY', al, 'BT1', al, { aberta: true, desc: 'By-pass p/ barra T' }]);
+}
+for (const [n, cla] of [['03', 'CLA14'], ['04', 'CLA13'], ['05', 'CLA12'], ['06', 'CLA11'], ['07', 'BC1']])
+  ELEMENTOS.push([`RL-${n}`, 'DJ', 'BP2', `RL${n}`, `RL${n}`, { desc: `Disjuntor ${cla} (ABB) – chaves no projeto antigo` }]);
+const TRAFOS = [
+  { id: 'TR-01', h: 'TR01H', x: 'TR01X', re: /^TR-01\./ },
+  { id: 'TR-02', h: 'TR02H', x: 'TR02X', re: /^TR-03\./ },        // no modelo Revit é o TR-03 (reserva)
+];
+const NOMES_NOS = {
+  LINHA: 'LT 69 kV – entrada da linha', BL_A: 'Bay LT – trecho SL-02 / DJ-02', BL_B: 'Bay LT – trecho DJ-02 / SC-04',
+  B69: 'Barramento 69 kV de operação', T1_B: 'Módulo TR-01 – trecho SC-01 / DJ-01', T1_A: 'Módulo TR-01 – trecho DJ-01 / SL-01',
+  TR01H: 'TR-01 – lado 69 kV', TR02H: 'TR-02 – lado 69 kV', TR01X: `TR-01 – lado ${KV_MT}`, TR02X: `TR-02 – lado ${KV_MT}`,
+  G1A: 'GTR1 – trecho chave / DG-02', G1B: 'GTR1 – trecho DG-02 / chave',
+  GT2A: 'GT2 – trecho chave / DG-01', GT2B: 'GT2 – trecho DG-01 / chave', G2A: 'GTR2 – trecho chave / DG-05', G2B: 'GTR2 – trecho DG-05 / chave',
+  BP1: `Barra P1 ${KV_MT} (seção 1 – norte)`, BP2: `Barra P2 ${KV_MT} (seção 2 – sul)`,
+  BT1: `Barra T1 de transferência ${KV_MT}`, BT2: `Barra T2 de transferência ${KV_MT}`,
+  IBA: 'IB – trecho chave / DG-03', IBB: 'IB – trecho DG-03 / chave',
+};
+const ELEM = {};
+let linhaRemota = true;          // a LT chega energizada pela outra ponta
+function iniciaElementos() {
+  for (const k of Object.keys(ELEM)) delete ELEM[k];
+  for (const [id, tipo, a, b, vao, x] of ELEMENTOS) {
+    ELEM[id] = { id, tipo, a, b, vao, dj: x.dj || null, terraNo: x.terra || null, desc: x.desc || '',
+      fechado: !x.aberta, terra: false, mov: null, polos: [], peca: null, pos: new THREE.Vector3(), rot: null };
+  }
+  linhaRemota = true;
+}
+iniciaElementos();
+function nomeNo(n) {
+  if (NOMES_NOS[n]) return NOMES_NOS[n];
+  let m;
+  if ((m = n.match(/^(AL\d+)([AB])?$/))) return m[2] ? `${m[1]} – trecho ${m[2] === 'A' ? 'chave / DJ' : 'DJ / chave'}` : `Alimentador ${m[1]} – saída`;
+  if ((m = n.match(/^RL(\d+)$/))) return `${{ '03': 'CLA14', '04': 'CLA13', '05': 'CLA12', '06': 'CLA11', '07': 'BC1' }[m[1]]} (RL-${m[1]}) – saída`;
+  return n;
+}
+function estadoAtual() { const s = {}; for (const e of Object.values(ELEM)) s[e.id] = { f: e.fechado, t: e.terra }; return s; }
+function topologia(st = estadoAtual(), linha = linhaRemota) {
+  const pai = new Map(), raiz = (a) => { if (!pai.has(a)) pai.set(a, a); while (pai.get(a) !== a) { pai.set(a, pai.get(pai.get(a))); a = pai.get(a); } return a; };
+  const une = (a, b) => { a = raiz(a); b = raiz(b); if (a !== b) pai.set(b, a); };
+  const nos = new Set(['LINHA']);
+  for (const e of Object.values(ELEM)) { nos.add(e.a); nos.add(e.b); raiz(e.a); raiz(e.b); if (st[e.id].f) une(e.a, e.b); }
+  for (const t of TRAFOS) { nos.add(t.h); nos.add(t.x); raiz(t.h); raiz(t.x); }
+  const energ = new Set(); if (linha) energ.add(raiz('LINHA'));
+  for (let mudou = true; mudou;) { mudou = false;
+    for (const t of TRAFOS) { const h = raiz(t.h), x = raiz(t.x);
+      if (energ.has(h) && !energ.has(x)) { energ.add(x); mudou = true; }
+      if (energ.has(x) && !energ.has(h)) { energ.add(h); mudou = true; } } }
+  const terra = new Set();
+  for (const e of Object.values(ELEM)) if (e.terraNo && st[e.id].t) terra.add(raiz(e.terraNo));
+  const estadoNo = (n) => { const c = raiz(n); return terra.has(c) ? (energ.has(c) ? 'CURTO' : 'ATERRADO') : energ.has(c) ? 'ENERGIZADO' : 'DESENERGIZADO'; };
+  let curto = false; for (const c of terra) if (energ.has(c)) curto = true;
+  return { nos, estadoNo, curto, mesmo: (a, b) => raiz(a) === raiz(b) };
+}
+let TOPO = topologia();
+const ENERG = (n) => TOPO.estadoNo(n);
+function eqEnergizado(e) { const a = TOPO.estadoNo(e.a), b = TOPO.estadoNo(e.b); return a === 'ENERGIZADO' || b === 'ENERGIZADO'; }
+
+// ---------------------------------------------------------------- intertravamentos
+const MSG = {
+  carga: 'INTERFERÊNCIA OPERACIONAL: Não é permitido manobrar chave seccionadora sob carga com o Disjuntor fechado.',
+  bypass: 'INTERFERÊNCIA OPERACIONAL: a chave de by-pass só pode ser manobrada em paralelo (com o caminho do Disjuntor fechado), sem estabelecer nem interromper carga.',
+  terra: 'PERIGO / INTERFERÊNCIA: Trecho aterrado pela Lâmina de Terra. Desaterre antes de energizar.',
+  paralelo: `INTERFERÊNCIA / PARALELISMO INDEVIDO ${KV_MT}: O Barramento Rígido já está energizado por outra fonte.`,
+};
+function valida(id, acao) {
+  const e = ELEM[id], st = estadoAtual(), st2 = JSON.parse(JSON.stringify(st));
+  st2[id].f = acao === 'fechar'; if (acao === 'fechar' && e.tipo === 'SL') st2[id].t = false;
+  if ((e.tipo === 'SC' || e.tipo === 'SL') && e.dj && ELEM[e.dj].fechado)
+    return { ok: false, tipo: 'carga', msg: MSG.carga + ` (${e.dj} fechado)` };
+  const T1 = topologia(st), T2 = topologia(st2);
+  if (e.tipo === 'BY') for (const n of T1.nos) if (T1.estadoNo(n) !== T2.estadoNo(n)) return { ok: false, tipo: 'carga', msg: MSG.bypass };
+  if (acao === 'fechar') {
+    if (T2.curto) return { ok: false, tipo: 'terra', msg: MSG.terra };
+    if (T2.mesmo('TR01X', 'TR02X') && !T1.mesmo('TR01X', 'TR02X')) return { ok: false, tipo: 'paralelo', msg: MSG.paralelo };
+  }
+  return { ok: true, T1, T2 };
+}
+
+// ---------------------------------------------------------------- disjuntores: peças, indicador de posição e tranco
 function texIndicador(fechado, mola) {
   const c = document.createElement('canvas'); c.width = 128; c.height = 256; const g = c.getContext('2d');
   g.fillStyle = '#2b2f33'; g.fillRect(0, 0, 128, 256);
@@ -1009,121 +1231,421 @@ function texIndicador(fechado, mola) {
   g.fillText('MOLA', 64, 172); g.fillText(mola ? 'CARREG.' : 'DESCARR.', 64, 205);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
+let disjuntores = [];
 function preparaDisjuntores() {
-  disjuntores.forEach((d) => d.rot?.parent?.remove(d.rot));
-  disjuntores = []; djFechados = true;
+  disjuntores = [];
   for (const peca of pecas) {
     const nome = peca.userData.info?.nome || '';
-    if (!/^DJ-0\d$/.test(nome)) continue;
+    const e = ELEM[nome]; if (!e || e.tipo !== 'DJ') continue;
     const malhas = []; peca.traverse((x) => x.isMesh && malhas.push(x));
     malhas.forEach((m) => (m.userData.animado = true));            // fora da mescla: o equipamento "dá o tranco"
-    const caixa = new THREE.Box3().setFromObject(peca), cen = caixa.getCenter(new THREE.Vector3());
-    const arm = malhas.find((x) => /armario/i.test(x.userData.matNome || x.material?.name || ''));
-    const pla = malhas.find((x) => /resina/i.test(x.userData.matNome || x.material?.name || ''));
+    const arm = malhas.find((x) => ehMat(x, /armario/i)), pla = malhas.find((x) => ehMat(x, /resina/i));
     let ind = null;
-    if (arm) {
+    if (arm && pla) {
       const ba = new THREE.Box3().setFromObject(arm), ca = ba.getCenter(new THREE.Vector3());
-      const bp = pla ? new THREE.Box3().setFromObject(pla) : null;
-      // face do armário onde está a plaqueta (ou a face +x)
-      const lado = bp ? Math.sign(bp.getCenter(new THREE.Vector3()).x - ca.x) || 1 : 1;
-      const zc = bp ? bp.getCenter(new THREE.Vector3()).z + (bp.max.z - bp.min.z) / 2 + 0.16 : ca.z;
-      const mat = new THREE.MeshBasicMaterial({ map: texIndicador(true, true), toneMapped: false });
-      ind = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.22), mat);
+      const bp = new THREE.Box3().setFromObject(pla), cpl = bp.getCenter(new THREE.Vector3());
+      const lado = Math.sign(cpl.x - ca.x) || 1, zc = cpl.z + (bp.max.z - bp.min.z) / 2 + 0.16;
+      ind = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.22), new THREE.MeshBasicMaterial({ map: texIndicador(e.fechado, true), toneMapped: false }));
       ind.position.set((lado > 0 ? ba.max.x : ba.min.x) + lado * 0.004, ca.y + 0.12, THREE.MathUtils.clamp(zc, ba.min.z + 0.08, ba.max.z - 0.08));
       ind.rotation.y = lado > 0 ? Math.PI / 2 : -Math.PI / 2;
       modelo.worldToLocal(ind.position); modelo.add(ind);
     }
-    const div = document.createElement('div'); div.className = 'rotuloDJ fechado'; div.textContent = `${nome} · FECHADO`;
-    const rot = new CSS2DObject(div); rot.position.set(cen.x, caixa.max.y + 0.6, cen.z); scene.add(rot); rot.visible = false;
-    disjuntores.push({ nome, peca, base: peca.position.clone(), ind, div, rot, tranco: 0, motor: 0, pos: cen });
+    const dj = { e, peca, base: peca.position.clone(), ind, tranco: 0, motor: 0, mola: true };
+    e.dj3d = dj; disjuntores.push(dj);
   }
-  $('btDJ').classList.toggle('oculto', !disjuntores.length);
 }
-// sons procedurais
-let bufDJ = {};
-function bufSomDJ(tipo) {
-  if (bufDJ[tipo]) return bufDJ[tipo];
-  const ctx = listener.context, sr = ctx.sampleRate;
-  const dur = tipo === 'motor' ? 8.0 : 1.2, n = Math.floor(sr * dur), b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0);
-  if (tipo === 'motor') {
-    // motor de carregamento da mola: partida, zumbido com engrenagem, catraca e "clique" de mola carregada no fim
-    let lp = 0;
-    for (let i = 0; i < n; i++) {
-      const t = i / sr, w = Math.random() * 2 - 1; lp += 0.05 * (w - lp);
-      const sobe = Math.min(1, t / 0.35), f = 95 + 25 * sobe;
-      const env = sobe * (t < dur - 0.6 ? 1 : Math.max(0, (dur - 0.45 - t) / 0.15));
-      const motor = (((t * f) % 1) * 2 - 1) * 0.25 + Math.sin(2 * Math.PI * f * 2 * t) * 0.2;
-      const catraca = ((t * 14) % 1) < 0.08 ? w * 0.5 : 0;
-      d[i] = env * (motor + lp * 0.8 + catraca * 0.6);
-      const tc = t - (dur - 0.42);                                         // trava da mola
-      if (tc > 0) d[i] += w * Math.exp(-tc / 0.01) * 0.9 + Math.sin(2 * Math.PI * 1900 * tc) * Math.exp(-tc / 0.06) * 0.4;
-    }
-  } else {
-    // estalo metálico da mola: tranco grave + batida + ressonâncias metálicas; no fechamento a mola "chicoteia"
-    const fech = tipo === 'fecha', modos = fech ? [[310, 0.25], [870, 0.12], [1730, 0.08], [2950, 0.05]] : [[420, 0.18], [1150, 0.09], [2400, 0.05], [3900, 0.03]];
-    for (let i = 0; i < n; i++) {
-      const t = i / sr, w = Math.random() * 2 - 1;
-      let v = w * Math.exp(-t / 0.006) * 1.4;                               // impacto
-      v += Math.sin(2 * Math.PI * (fech ? 55 : 70) * t) * Math.exp(-t / 0.09) * 1.0;   // tranco na estrutura
-      for (const [f, tau] of modos) v += Math.sin(2 * Math.PI * f * t + f) * Math.exp(-t / tau) * 0.35;
-      if (fech) { const tm = t - 0.03; if (tm > 0) v += Math.sin(2 * Math.PI * (180 - 90 * Math.min(1, tm / 0.4)) * tm) * Math.exp(-tm / 0.18) * 0.45; }
-      const t2 = t - (fech ? 0.045 : 0.035); if (t2 > 0) v += (Math.random() * 2 - 1) * Math.exp(-t2 / 0.005) * 0.7;  // repique do amortecedor
-      d[i] = v;
-    }
-  }
-  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(d[i])); for (let i = 0; i < n; i++) d[i] *= 0.92 / mx;
-  return (bufDJ[tipo] = b);
+function indicadorDJ(dj) {
+  if (!dj.ind) return;
+  dj.ind.material.map.dispose(); dj.ind.material.map = texIndicador(dj.e.fechado, dj.mola); dj.ind.material.needsUpdate = true;
 }
-function tocaDJ(dj, tipo) {
-  try {
-    listener.context.resume();
-    dj.sons = dj.sons || {};
-    let s = dj.sons[tipo];
-    if (!s) { s = new THREE.PositionalAudio(listener); s.setBuffer(bufSomDJ(tipo)); s.setRefDistance(tipo === 'motor' ? 5 : 14); s.setRolloffFactor(0.8);
-      s.setVolume(tipo === 'motor' ? 0.55 : 1.0); const o = new THREE.Object3D(); o.position.copy(dj.pos); scene.add(o); o.add(s); dj.sons[tipo] = s; }
-    if (s.isPlaying) s.stop(); s.play();
-  } catch (e) { console.warn('som do disjuntor', e); }
-}
-function estadoDJ(dj, fechado, mola) {
-  if (dj.ind) { dj.ind.material.map.dispose(); dj.ind.material.map = texIndicador(fechado, mola); dj.ind.material.needsUpdate = true; }
-  dj.div.className = 'rotuloDJ ' + (fechado ? 'fechado' : 'aberto');
-  dj.div.textContent = `${dj.nome} · ${fechado ? 'FECHADO' : 'ABERTO'}${mola ? '' : ' · carregando mola'}`;
-}
-function operaDisjuntores() {
-  if (!disjuntores.length || djOperando) return;
-  const fechar = !djFechados; djFechados = fechar; djOperando = true;
-  disjuntores.forEach((dj, i) => setTimeout(() => {
-    dj.rot.visible = true; dj.tranco = 0.35;
-    tocaDJ(dj, fechar ? 'fecha' : 'abre');
-    estadoDJ(dj, fechar, !fechar);                  // fechar descarrega a mola de fechamento
-    if (fechar) {
-      setTimeout(() => tocaDJ(dj, 'motor'), 700);
-      dj.motor = 0.7 + 8.0;
-      setTimeout(() => estadoDJ(dj, true, true), 700 + 7600);
-    }
-    if (i === disjuntores.length - 1) setTimeout(() => (djOperando = false), fechar ? 8600 : 1200);
-  }, i * 1500));
-  const bt = $('btDJ'); bt.querySelector('span:last-child').textContent = fechar ? 'Abrir DJ 69 kV' : 'Fechar DJ 69 kV';
-  bt.classList.toggle('ativo', !fechar);
-  status(fechar ? 'Fechando DJ-01 e DJ-02 (69 kV) – em seguida o motor recarrega a mola de fechamento…'
-    : 'Abrindo DJ-01 e DJ-02 (69 kV)…' + (chavesAbertas ? '' : ' Agora as seccionadoras podem ser abertas sem carga.'));
-}
-$('btDJ').addEventListener('click', operaDisjuntores);
 function animaDisjuntores(dt) {
   for (const dj of disjuntores) {
     if (dj.tranco > 0) {
       dj.tranco = Math.max(0, dj.tranco - dt);
-      const a = (dj.tranco / 0.35) * 0.012, ph = dj.tranco * 90;
+      const a = (dj.tranco / 0.3) * 0.012, ph = dj.tranco * 110;           // micro-vibração após a atuação (~50 ms)
       dj.peca.position.set(dj.base.x + Math.sin(ph) * a, dj.base.y + Math.sin(ph * 1.3) * a * 0.4, dj.base.z + Math.cos(ph * 0.8) * a * 0.6);
     } else if (dj.motor > 0) {
       dj.motor = Math.max(0, dj.motor - dt);
-      const a = dj.motor < 8.0 && dj.motor > 0.4 ? 0.0008 : 0, ph = performance.now() * 0.12;   // vibração leve do motor
+      const a = dj.motor < 8.0 && dj.motor > 0.4 ? 0.0008 : 0, ph = performance.now() * 0.12;
       dj.peca.position.set(dj.base.x + Math.sin(ph) * a, dj.base.y, dj.base.z + Math.cos(ph * 1.1) * a);
     } else if (!dj.peca.position.equals(dj.base)) dj.peca.position.copy(dj.base);
   }
 }
 
-window.__se = { renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, operaChaves, aplicaLeve, operaDisjuntores, get disjuntores() { return disjuntores; } };
+// ---------------------------------------------------------------- animação das chaves (motorizadas ~3 s) e do arco
+let DUR_CHAVE = 3.0, DUR_TERRA = 1.8;
+const esperas = [];
+function anima(alvoFn, fim) { return new Promise((ok) => esperas.push({ alvoFn, ok, fim })); }
+function animaChaves(dt) {
+  let nA = 0; const ativos = [];
+  for (const c of chaves) {
+    if (c.t !== c.alvo) {
+      const antes = c.t;
+      c.t = THREE.MathUtils.clamp(c.t + (c.alvo > c.t ? 1 : -1) * dt / DUR_CHAVE, 0, 1);
+      const e = c.t * c.t * (3 - 2 * c.t);
+      c.pivo.quaternion.setFromAxisAngle(c.eixo, e * c.ang);
+      // arco: na separação dos contatos (abertura) ou no pré-arco antes do toque (fechamento)
+      if (c.arcoForca > 0 && ((antes < c.arcoEm && c.t >= c.arcoEm) || (antes > c.arcoEm && c.t <= c.arcoEm))) {
+        c.arco = 0.45 + 0.35 * c.arcoForca; c.arcoForcaAtual = c.arcoForca; c.arcoForca = 0;
+        if (c.somArco) { tocaEm('arco', c.grupo, c.alu.localToWorld(c.contatos[0].clone()), 0.35 + 0.65 * c.arcoForcaAtual, 12); c.somArco = false; }
+      }
+    }
+    if (c.terra && c.terra.t !== c.terra.alvo) {
+      const T = c.terra; T.t = THREE.MathUtils.clamp(T.t + (T.alvo > T.t ? 1 : -1) * dt / DUR_TERRA, 0, 1);
+      const e = T.t * T.t * (3 - 2 * T.t); T.pivo.quaternion.setFromAxisAngle(T.eixo, e * T.ang);
+    }
+    if (c.arco > 0) {
+      c.arco -= dt; const forca = Math.min(1, c.arco / 0.25) * (0.35 + 0.65 * (c.arcoForcaAtual || 1));
+      for (const pt of c.contatos) {
+        const fixo = c.alu.localToWorld(pt.clone()), movel = c.lam.localToWorld(pt.clone());
+        const d = fixo.distanceTo(movel); if (d < 0.004) continue;
+        desenhaArco(pegaArco(nA++), fixo, d > 0.9 ? fixo.clone().lerp(movel, 0.9 / d) : movel, forca);
+        if (!ativos.find((q) => q.g === c.grupo)) ativos.push({ g: c.grupo, p: fixo, f: forca });
+      }
+    }
+  }
+  for (let i = nA; i < poolArco.length; i++) { poolArco[i].l1.visible = poolArco[i].l2.visible = poolArco[i].sp.visible = false; }
+  luzesArco.forEach((l, i) => { const a = ativos[i]; if (a) { l.position.copy(a.p); l.intensity = (noite ? 25 : 60) * a.f * (0.5 + Math.random()); } else l.intensity = 0; });
+  for (let i = esperas.length - 1; i >= 0; i--) if (esperas[i].alvoFn()) { const w = esperas.splice(i, 1)[0]; w.fim?.(); w.ok(); }
+}
+const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// ---------------------------------------------------------------- execução das manobras
+let ocupado = false;
+async function operar(id, acao) {
+  const e = ELEM[id]; if (!e) return false;
+  if (acao === 'alternar') acao = e.fechado ? 'abrir' : 'fechar';
+  if ((acao === 'abrir') === !e.fechado) return true;               // já está na posição
+  if (ocupado) { alerta('Aguarde: há uma manobra em andamento.', 'info'); return false; }
+  const v = valida(id, acao);
+  if (!v.ok) { alerta(v.msg, v.tipo === 'carga' ? 'aviso' : 'erro'); bip(); registraEvento(`BLOQUEIO ${id} (${acao}): ${v.msg}`); return false; }
+  ocupado = true; selecionaVao(e.vao, false);
+  try {
+    if (e.tipo === 'DJ') await manobraDJ(e, acao);
+    else {
+      if (acao === 'fechar' && e.terra) await moveTerra(e, false);
+      await manobraChave(e, acao, v);
+      if (e.tipo === 'SL' && acao === 'abrir') await sobeTerraAuto(e);
+    }
+  } finally { ocupado = false; recalcula(); }
+  return true;
+}
+async function manobraDJ(e, acao) {
+  e.mov = acao === 'abrir' ? 'ABRINDO' : 'FECHANDO'; atualizaUI();
+  const dj = e.dj3d, onde = dj ? new THREE.Box3().setFromObject(dj.peca).getCenter(new THREE.Vector3()) : e.pos;
+  tocaEm(acao === 'abrir' ? 'djAbre' : 'djFecha', e.id, onde, 1, 14);
+  await espera(50);                                                   // atuação rápida (~50 ms)
+  e.fechado = acao === 'fechar'; e.mov = null;
+  if (dj) { dj.tranco = 0.3; dj.mola = acao === 'abrir'; indicadorDJ(dj); }
+  registraEvento(`${e.id} ${acao === 'abrir' ? 'ABERTO' : 'FECHADO'}`);
+  recalcula();
+  if (acao === 'fechar' && dj) {                                     // motor recarrega a mola de fechamento
+    setTimeout(() => { tocaEm('molaDJ', e.id, onde, 0.5, 5); dj.motor = 8.0; }, 600);
+    setTimeout(() => { dj.mola = true; indicadorDJ(dj); }, 600 + 7600);
+  }
+  await espera(300);
+}
+async function manobraChave(e, acao, v) {
+  e.mov = acao === 'abrir' ? 'ABRINDO' : 'FECHANDO'; atualizaUI();
+  // arco: só se algum lado estiver energizado; forte se a manobra muda a energização (corrente de magnetização / carga)
+  const a1 = v.T1.estadoNo(e.a), b1 = v.T1.estadoNo(e.b);
+  let forca = 0;
+  if (a1 === 'ENERGIZADO' || b1 === 'ENERGIZADO') {
+    let muda = false; for (const n of v.T1.nos) if (v.T1.estadoNo(n) !== v.T2.estadoNo(n)) { muda = true; break; }
+    forca = muda ? 1 : 0.35;
+  }
+  tocaEm('motorChave', e.id, e.pos, 0.55, 6);
+  const alvo = acao === 'abrir' ? 1 : 0;
+  e.polos.forEach((c, i) => { c.alvo = alvo; c.arcoForca = forca; c.arcoEm = acao === 'abrir' ? 0.06 : 0.94; c.somArco = i === 0; });
+  if (e.polos.length) await anima(() => e.polos.every((c) => c.t === alvo)); else await espera(DUR_CHAVE * 1000);
+  e.fechado = acao === 'fechar'; e.mov = null;
+  registraEvento(`${e.id} ${acao === 'abrir' ? 'ABERTA' : 'FECHADA'}`);
+  recalcula();
+}
+async function moveTerra(e, aterrar) {
+  e.mov = aterrar ? 'LT SUBINDO' : 'LT BAIXANDO'; atualizaUI();
+  tocaEm('motorTerra', e.id, e.pos, 0.5, 6);
+  const alvo = aterrar ? 0 : 1, ps = e.polos.filter((c) => c.terra);
+  ps.forEach((c) => (c.terra.alvo = alvo));
+  if (ps.length) await anima(() => ps.every((c) => c.terra.t === alvo)); else await espera(DUR_TERRA * 1000);
+  e.terra = aterrar; e.mov = null;
+  registraEvento(`${e.id} lâmina de terra ${aterrar ? 'FECHADA (trecho aterrado)' : 'ABERTA (desaterrado)'}`);
+  recalcula();
+}
+async function sobeTerraAuto(e) {
+  const st = estadoAtual(); st[e.id].t = true;
+  if (topologia(st).curto) {
+    alerta(`${e.id}: a lâmina de terra não subiu – o trecho "${nomeNo(e.terraNo)}" ainda está energizado. Abra o disjuntor e as chaves do outro lado antes de aterrar.`, 'aviso');
+    bip(); registraEvento(`${e.id}: lâmina de terra bloqueada (trecho energizado)`); return;
+  }
+  await espera(250);
+  await moveTerra(e, true);
+}
+// botões do vão: DJ e chaves do vão selecionado (as chaves de by-pass ficam só no comando individual)
+async function operaVaoDJ() {
+  const djs = Object.values(ELEM).filter((e) => e.vao === vaoSel && e.tipo === 'DJ'); if (!djs.length) return;
+  const abrir = djs.some((e) => e.fechado);
+  for (const e of abrir ? djs : [...djs].reverse()) if (!(await operar(e.id, abrir ? 'abrir' : 'fechar'))) break;
+}
+async function operaVaoChaves() {
+  const cs = Object.values(ELEM).filter((e) => e.vao === vaoSel && (e.tipo === 'SC' || e.tipo === 'SL')); if (!cs.length) return;
+  const abrir = cs.some((e) => e.fechado);
+  for (const e of abrir ? cs : [...cs].reverse()) if (!(await operar(e.id, abrir ? 'abrir' : 'fechar'))) break;
+}
+
+// ---------------------------------------------------------------- som dos transformadores (inrush + zumbido 120/240/360 Hz)
+const somTR = new Map();
+function montaSomTR(tr, onde) {
+  const ctx = listener.context;
+  const saida = ctx.createGain(); saida.gain.value = 0;
+  const hum = ctx.createGain(); hum.gain.value = 0; hum.connect(saida);
+  const inr = ctx.createGain(); inr.gain.value = 0; inr.connect(saida);
+  const oscs = [];
+  for (const [f, g] of [[120, 0.5], [240, 0.24], [360, 0.11]]) { const o = ctx.createOscillator(); o.frequency.value = f; const k = ctx.createGain(); k.gain.value = g; o.connect(k).connect(hum); oscs.push(o); }
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ru = ctx.createBufferSource(); ru.buffer = nb; ru.loop = true;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 220; const kr = ctx.createGain(); kr.gain.value = 0.9; ru.connect(lp).connect(kr).connect(inr);
+  const o60 = ctx.createOscillator(); o60.type = 'sawtooth'; o60.frequency.value = 60; const k60 = ctx.createGain(); k60.gain.value = 0.35;
+  const ws = ctx.createWaveShaper(); const cv = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 128 - 1; cv[i] = Math.tanh(2.5 * x); } ws.curve = cv;
+  o60.connect(ws).connect(k60).connect(inr);
+  const ruH = ctx.createBiquadFilter(); ruH.type = 'bandpass'; ruH.frequency.value = 120; ruH.Q.value = 6; const kh = ctx.createGain(); kh.gain.value = 0.25; ru.connect(ruH).connect(kh).connect(hum);
+  [...oscs, ru, o60].forEach((o) => o.start());
+  const pa = new THREE.PositionalAudio(listener); pa.setNodeSource(saida); pa.setRefDistance(4); pa.setRolloffFactor(1.3); pa.setMaxDistance(120);
+  const alvo = new THREE.Object3D(); alvo.position.copy(onde); scene.add(alvo); alvo.add(pa);
+  const s = { tr, saida, hum, inr, pa, ligado: false };
+  somTR.set(tr, s); return s;
+}
+function atualizaSomTR(inicial = false) {
+  for (const t of TRAFOS) {
+    const s = somTR.get(t.id); if (!s) continue;
+    const ctx = listener.context, agora = ctx.currentTime, lig = TOPO.estadoNo(t.h) === 'ENERGIZADO';
+    s.saida.gain.cancelScheduledValues(agora); s.saida.gain.setTargetAtTime(audioLigado ? 0.9 : 0, agora, 0.12);
+    if (lig && !s.ligado) {
+      s.hum.gain.cancelScheduledValues(agora); s.inr.gain.cancelScheduledValues(agora);
+      if (inicial) { s.hum.gain.setValueAtTime(1, agora); }
+      else {                                                        // religamento: ronco de magnetização ~1,5 s
+        s.inr.gain.setValueAtTime(0, agora); s.inr.gain.linearRampToValueAtTime(1.6, agora + 0.05); s.inr.gain.exponentialRampToValueAtTime(0.001, agora + 1.6);
+        s.hum.gain.setValueAtTime(0, agora); s.hum.gain.linearRampToValueAtTime(1.3, agora + 0.3); s.hum.gain.linearRampToValueAtTime(1, agora + 1.5);
+      }
+    } else if (!lig && s.ligado) {
+      s.hum.gain.cancelScheduledValues(agora); s.hum.gain.setValueAtTime(s.hum.gain.value, agora); s.hum.gain.linearRampToValueAtTime(0, agora + 0.5);
+      s.inr.gain.cancelScheduledValues(agora); s.inr.gain.setValueAtTime(0, agora);
+    }
+    s.ligado = lig;
+  }
+}
+
+// ---------------------------------------------------------------- etiquetas 3D (sempre visíveis)
+let etiquetasOn = true;
+const etiquetas = [];
+function criaEtiqueta(pos, cls) {
+  const div = document.createElement('div'); div.className = 'etq ' + (cls || '');
+  const o = new CSS2DObject(div); o.position.copy(pos); scene.add(o); return o;
+}
+function textoEtiqueta(e) {
+  const fem = e.tipo !== 'DJ';
+  const pos = e.mov ? `${e.mov}…` : e.fechado ? (fem ? 'FECHADA' : 'FECHADO') : (fem ? 'ABERTA' : 'ABERTO');
+  const lt = e.terraNo ? ` | LT: ${e.terra ? 'ATERRADA' : 'ABERTA'}` : '';
+  const en = eqEnergizado(e) ? 'ENERGIZADO' : (e.terra ? 'ATERRADO' : 'DESENERGIZADO');
+  return { pos: pos + lt, en };
+}
+function atualizaEtiquetas() {
+  for (const e of Object.values(ELEM)) {
+    if (!e.rot) continue;
+    const t = textoEtiqueta(e), el = e.rot.element;
+    el.className = `etq ${e.mov ? 'mov' : e.fechado ? 'fech' : 'abe'} ${t.en === 'ENERGIZADO' ? 'en' : t.en === 'ATERRADO' ? 'at' : 'de'}${e.vao === vaoSel ? ' sel' : ''}`;
+    el.innerHTML = `<b>${e.id}</b><span>${t.pos}</span><i>${t.en}</i>`;
+  }
+  for (const t of TRAFOS) {
+    if (!t.rot) continue;
+    const lig = TOPO.estadoNo(t.h) === 'ENERGIZADO';
+    t.rot.element.className = 'etq tr ' + (lig ? 'en' : 'de');
+    t.rot.element.innerHTML = `<b>${t.id}: ${lig ? 'LIGADO' : 'DESLIGADO'}</b><i>${lig ? 'ENERGIZADO' : 'DESENERGIZADO'}</i>`;
+  }
+}
+let contEtq = 0;
+function cullEtiquetas() {
+  if (++contEtq % 12) return;
+  const cp = camera.position;
+  for (const e of Object.values(ELEM)) if (e.rot) e.rot.visible = etiquetasOn && (e.vao === vaoSel || cp.distanceTo(e.rot.position) < (ELEM[e.id].vao.startsWith('A') || e.vao === 'LT' ? 45 : 18));
+  for (const t of TRAFOS) if (t.rot) t.rot.visible = etiquetasOn;
+}
+
+// ---------------------------------------------------------------- condutores: estado por trecho e tooltip ao passar o mouse
+const condutores = [];
+function noDoCondutor(nome, cx) {
+  let m;
+  if (/^B69-/.test(nome)) return 'B69';
+  if (/^(C69-BE1|J-TR-01-AT)/.test(nome)) return 'TR01H';
+  if (/^C69-BE2/.test(nome)) return 'LINHA';
+  if (/^(J-TR-03-AT|J-BT3)/.test(nome)) return 'TR02H';
+  if (/^J-BT1/.test(nome)) return cx < 33.6 ? 'TR01H' : cx < 36.9 ? 'T1_A' : cx < 41.6 ? 'T1_B' : cx < 50.4 ? 'B69' : 'TR01H';
+  if (/^J-BE2/.test(nome)) return cx < 36.6 ? 'LINHA' : cx < 41.6 ? 'BL_A' : cx < 44.6 ? 'BL_B' : cx < 50.4 ? 'B69' : 'LINHA';
+  if (/^(J-TR01|C25-TR01)/.test(nome)) return 'TR01X';
+  if (/^C25-TR2/.test(nome)) return 'BP1';
+  if (/^(B25-P|DT-|J-TSA|C25-TSA)/.test(nome)) return 'BP1';
+  if (/^B25-T/.test(nome)) return 'BT1';
+  if ((m = nome.match(/^J-(AL\d+|GT2|IB|GTR[12])-[ABC]\.(\w+)/))) {
+    const mod = m[1], s = m[2];
+    const papel = (s === '04' || s === 'B25P') ? 'R0' : s === '01' ? 'A' : (s === '02' || s === '03') ? 'B' : (s === 'BP' || s === 'B25T') ? 'BT' : 'L0';
+    const N = mod === 'GT2' ? { R0: 'BP1', A: 'GT2A', B: 'GT2B', L0: 'BP1', BT: 'BT1' }
+      : mod === 'IB' ? { R0: 'BP1', A: 'IBA', B: 'IBB', L0: 'IBB', BT: 'IBB' }
+      : mod === 'GTR1' ? { R0: 'TR01X', A: 'G1A', B: 'G1B', L0: 'BP1', BT: 'BT1' }
+      : mod === 'GTR2' ? { R0: 'TR02X', A: 'G2A', B: 'G2B', L0: 'BP2', BT: 'BT2' }
+      : { R0: 'BP1', A: mod + 'A', B: mod + 'B', L0: mod, BT: 'BT1' };
+    return N[papel];
+  }
+  return null;
+}
+const matRealce = { ENERGIZADO: 0xff3b30, DESENERGIZADO: 0x2ecc71, ATERRADO: 0xffd400, CURTO: 0xff00ff };
+const realces = new Map();
+function realceNo(no) {
+  for (const [k, g] of realces) g.forEach((m) => (m.visible = false));
+  if (!no) return;
+  if (!realces.has(no)) {
+    const lista = [];
+    for (const c of condutores) if (c.no === no) for (const m of c.malhas) {
+      const r = new THREE.Mesh(m.geometry, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+      r.raycast = () => {}; r.scale.setScalar(1.0); m.add(r); lista.push(r);
+    }
+    realces.set(no, lista);
+  }
+  const cor = matRealce[TOPO.estadoNo(no)] || 0xffffff;
+  realces.get(no).forEach((m) => { m.material.color.setHex(cor); m.visible = true; });
+}
+let ultimoHover = 0, noHover = null;
+const malhasCond = [];
+renderer.domElement.addEventListener('pointermove', (ev) => {
+  const tip = $('tipCond');
+  if (modo === 'caminhada' || ev.buttons || !malhasCond.length) { tip.classList.add('oculto'); return; }
+  const agora = performance.now(); if (agora - ultimoHover < 70) return; ultimoHover = agora;
+  mouse.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1); ray.setFromCamera(mouse, camera);
+  const h = ray.intersectObjects(malhasCond, false)[0];
+  const no = h ? h.object.userData.no : null;
+  if (no !== noHover) { noHover = no; realceNo(no); }
+  if (!no) { tip.classList.add('oculto'); return; }
+  const est = TOPO.estadoNo(no);
+  tip.innerHTML = `<b>${nomeNo(no)}</b><span class="${est.toLowerCase()}">${est}</span>`;
+  tip.style.left = ev.clientX + 16 + 'px'; tip.style.top = ev.clientY + 12 + 'px'; tip.classList.remove('oculto');
+});
+
+// ---------------------------------------------------------------- preparação (chamada a cada carga do modelo)
+function iniciaSim() {
+  for (const e of Object.values(ELEM)) e.rot?.parent?.remove(e.rot);
+  for (const t of TRAFOS) { t.rot?.parent?.remove(t.rot); t.rot = null; }
+  realces.forEach((l) => l.forEach((m) => m.parent?.remove(m))); realces.clear(); noHover = null;
+  iniciaElementos(); condutores.length = 0; malhasCond.length = 0; ocupado = false; esperas.length = 0;
+}
+function preparaSimulador() {
+  // polos animados e peças por equipamento
+  for (const c of chaves) { const e = ELEM[c.grupo]; if (e) { e.polos.push(c); c.alvo = c.t = e.fechado ? 0 : 1;
+    const q = c.t * c.t * (3 - 2 * c.t); c.pivo.quaternion.setFromAxisAngle(c.eixo, q * c.ang); } }
+  const caixas = new Map();
+  for (const peca of pecas) {
+    const nome = peca.userData.info?.nome || '';
+    const id = nome.split('.')[0];
+    if (ELEM[id]) { if (!caixas.has(id)) caixas.set(id, new THREE.Box3()); caixas.get(id).union(new THREE.Box3().setFromObject(peca)); peca.userData.elem = id; }
+    for (const t of TRAFOS) if (t.re.test(nome)) { if (!caixas.has(t.id)) caixas.set(t.id, new THREE.Box3()); caixas.get(t.id).union(new THREE.Box3().setFromObject(peca)); }
+    // condutores
+    if (/^(J-|C69-|C25-|B25-|B69-|DT-)/.test(nome)) {
+      const b = new THREE.Box3().setFromObject(peca), c = modelo.worldToLocal(b.getCenter(new THREE.Vector3()));
+      const no = noDoCondutor(nome, c.x);
+      if (no) { const malhas = []; peca.traverse((x) => x.isMesh && malhas.push(x)); malhas.forEach((m) => { m.userData.no = no; malhasCond.push(m); }); condutores.push({ peca, no, malhas }); }
+    }
+  }
+  for (const e of Object.values(ELEM)) {
+    const b = caixas.get(e.id); if (!b) continue;
+    b.getCenter(e.pos);
+    e.rot = criaEtiqueta(new THREE.Vector3(e.pos.x, b.max.y + 0.7, e.pos.z));
+  }
+  for (const t of TRAFOS) {
+    const b = caixas.get(t.id); if (!b) continue;
+    const c = b.getCenter(new THREE.Vector3()); t.pos = c;
+    t.rot = criaEtiqueta(new THREE.Vector3(c.x, b.max.y + 1.6, c.z), 'tr');
+    if (!somTR.has(t.id)) montaSomTR(t.id, c); else somTR.get(t.id).pa.parent.position.copy(c);
+  }
+  recalcula(true);
+  renderPainel();
+}
+function recalcula(inicial = false) {
+  TOPO = topologia();
+  atualizaSomTR(inicial); atualizaUI();
+  if (noHover) realceNo(noHover);
+}
+function atualizaUI() { atualizaEtiquetas(); renderPainel(); }
+
+// ---------------------------------------------------------------- registro simples de eventos (o SOE completo vem na Etapa 2)
+const eventos = [];
+function registraEvento(txt) { const h = new Date().toLocaleTimeString('pt-BR'); eventos.push(`[${h}] ${txt}`); if (eventos.length > 300) eventos.shift(); }
+
+// ---------------------------------------------------------------- avisos na tela
+let timerAlerta = null;
+function alerta(msg, tipo = 'erro') {
+  const el = $('alertaOp'); el.className = 'alertaOp ' + tipo; el.textContent = msg;
+  clearTimeout(timerAlerta); timerAlerta = setTimeout(() => el.classList.add('oculto'), tipo === 'info' ? 3000 : 7000);
+}
+$('alertaOp').addEventListener('click', () => $('alertaOp').classList.add('oculto'));
+
+// ---------------------------------------------------------------- painel "Manobras" (seletor de vão)
+let vaoSel = 'LT', setorSel = 'AT';
+function selecionaVao(id, abrir = true) {
+  const v = VAOS.find((x) => x.id === id); if (!v) return;
+  vaoSel = id; setorSel = v.setor;
+  if (abrir) { $('painelManobra').classList.remove('oculto'); $('btManobra').classList.add('ativo'); $('painelCamadas').classList.add('oculto'); $('btCamadas').classList.remove('ativo'); }
+  atualizaUI();
+}
+function chipEstado(e) {
+  const t = textoEtiqueta(e);
+  return `<span class="chip ${e.mov ? 'mov' : e.fechado ? 'fech' : 'abe'}">${t.pos}</span><span class="dot ${t.en === 'ENERGIZADO' ? 'en' : t.en === 'ATERRADO' ? 'at' : 'de'}" title="${t.en}"></span>`;
+}
+const TIPO_TXT = { DJ: 'Disjuntor', SC: 'Seccionadora', SL: 'Seccionadora c/ LT', BY: 'By-pass' };
+function renderPainel() {
+  const p = $('corpoManobra'); if (!p) return;
+  const vaos = VAOS.filter((v) => v.setor === setorSel);
+  const v = VAOS.find((x) => x.id === vaoSel);
+  const els = Object.values(ELEM).filter((e) => e.vao === vaoSel);
+  const djs = els.filter((e) => e.tipo === 'DJ'), chs = els.filter((e) => e.tipo === 'SC' || e.tipo === 'SL');
+  const djAberto = djs.length && djs.every((e) => !e.fechado), chAbertas = chs.length && chs.every((e) => !e.fechado);
+  const alims = vaos.filter((x) => x.alim), outros = vaos.filter((x) => !x.alim);
+  let h = `<div class="abas"><button data-setor="AT" class="${setorSel === 'AT' ? 'ativo' : ''}">AT ${KV_AT}</button><button data-setor="MT" class="${setorSel === 'MT' ? 'ativo' : ''}">MT ${KV_MT}</button></div>`;
+  h += '<div class="vaos">' + outros.map((x) => `<button data-vao="${x.id}" class="${x.id === vaoSel ? 'ativo' : ''}">${x.nome}</button>`).join('');
+  if (alims.length) h += `<label class="alim">Alimentadores ${KV_MT}<select id="selAlim"><option value="">– escolher –</option>${alims.map((x) => `<option value="${x.id}" ${x.id === vaoSel ? 'selected' : ''}>${x.nome.replace('Alimentador ', '')}</option>`).join('')}</select></label>`;
+  h += '</div>';
+  h += `<div class="vaoAtual"><h4>${v.nome}</h4><div class="acoes">`;
+  h += djs.length ? `<button data-acao="dj" class="${djAberto ? 'verde' : 'verm'}">Disjuntor: ${djAberto ? 'Fechar' : 'Abrir'}</button>` : '<span class="nota">Sem disjuntor 69 kV: abra o DG-05 (saída 23,1 kV do TR-02) antes de manobrar a SC-03.</span>';
+  if (chs.length) h += `<button data-acao="ch" class="${chAbertas ? 'verde' : 'verm'}">Chaves: ${chAbertas ? 'Fechar' : 'Abrir'}</button>`;
+  h += '</div>';
+  if (vaoSel === 'LT') h += `<div class="linha">LT 69 kV (outra ponta): <b class="${linhaRemota ? 'en' : 'de'}">${linhaRemota ? 'ENERGIZADA' : 'DESLIGADA'}</b><button data-acao="linha">${linhaRemota ? 'Desligar na outra ponta' : 'Religar na outra ponta'}</button></div>`;
+  h += '<table class="eqs">' + els.map((e) => `<tr><td><b>${e.id}</b><small>${TIPO_TXT[e.tipo]} · ${e.desc}</small></td><td>${chipEstado(e)}</td><td><button data-op="${e.id}" ${e.mov || ocupado ? 'disabled' : ''}>${e.fechado ? 'Abrir' : 'Fechar'}</button></td></tr>`).join('') + '</table>';
+  h += `<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · clique num DJ ou chave no pátio para selecionar o vão</p></div>`;
+  p.innerHTML = h;
+}
+$('painelManobra').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.dataset.setor) { setorSel = b.dataset.setor; const v1 = VAOS.find((v) => v.setor === setorSel); if (VAOS.find((v) => v.id === vaoSel).setor !== setorSel) vaoSel = v1.id; atualizaUI(); }
+  else if (b.dataset.vao) selecionaVao(b.dataset.vao);
+  else if (b.dataset.op) operar(b.dataset.op, 'alternar');
+  else if (b.dataset.acao === 'dj') operaVaoDJ();
+  else if (b.dataset.acao === 'ch') operaVaoChaves();
+  else if (b.dataset.acao === 'linha') {
+    if (linhaRemota) { linhaRemota = false; registraEvento('LT 69 kV desligada na outra ponta'); }
+    else { const t = topologia(estadoAtual(), true); if (t.curto) { alerta(MSG.terra, 'erro'); bip(); return; } linhaRemota = true; registraEvento('LT 69 kV religada na outra ponta'); }
+    recalcula();
+  }
+  else if (b.classList.contains('fechar')) { $('painelManobra').classList.add('oculto'); $('btManobra').classList.remove('ativo'); }
+});
+$('painelManobra').addEventListener('change', (ev) => { if (ev.target.id === 'selAlim' && ev.target.value) selecionaVao(ev.target.value); });
+$('btManobra').addEventListener('click', () => {
+  const p = $('painelManobra'), on = p.classList.toggle('oculto');
+  $('btManobra').classList.toggle('ativo', !on);
+  if (!on) { $('painelCamadas').classList.add('oculto'); $('btCamadas').classList.remove('ativo'); renderPainel(); }
+});
+$('btEtiquetas').addEventListener('click', () => { etiquetasOn = !etiquetasOn; $('btEtiquetas').classList.toggle('ativo', etiquetasOn); contEtq = 11; cullEtiquetas(); });
+$('btEtiquetas').classList.add('ativo');
+
+window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+  get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
+
 
 // ---------------------------------------------------------------- hot-reload do modelo
 async function vigia() {
@@ -1145,7 +1667,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); animaDisjuntores(dt); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   renderer.render(scene, camera);
   css2d.render(scene, camera);
