@@ -399,6 +399,7 @@ function montaModelo(raiz) {
   mesclaEstaticos();
   preparaSimulador();
   preparaEtapa6();
+  preparaDrenagem();
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
@@ -1968,10 +1969,12 @@ function svgUnifilar() {
   RL(585, 'RL03'); RL(630, 'RL04'); RL(675, 'RL05'); RL(890, 'RL06'); RL(950, 'RL07');
   return `<svg viewBox="0 0 1000 615" class="unifilar">${o.join('')}</svg>`;
 }
-const CORES_SOE = { MANOBRA: '#8fd3ff', BLOQUEIO: '#ffb347', 'PROTEÇÃO': '#ff6b6b', ALARME: '#ffd84d', SISTEMA: '#b7c3cf', 'CENÁRIO': '#9be59b', 'NR-10': '#ff8cf0' };
+const CORES_SOE = { MANOBRA: '#8fd3ff', BLOQUEIO: '#ffb347', 'PROTEÇÃO': '#ff6b6b', ALARME: '#ffd84d', SISTEMA: '#b7c3cf', 'CENÁRIO': '#9be59b', 'NR-10': '#ff8cf0', AMBIENTAL: '#5fe3ff' };
 function renderScada() {
   const p = $('corpoScada'); if (!p || $('painelScada').classList.contains('oculto') || $('painelScada').classList.contains('recolhido')) return;
-  if (scadaAba === 'unifilar') p.innerHTML = svgUnifilar() + '<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · <b style="color:#e02a2a">■</b> DJ fechado <b style="color:#1e9e3a">■</b> DJ aberto · clique num DJ ou chave para manobrar</p>';
+  const lc = BACIAS.length && (clima.i > 0 || BACIAS.some((b) => b.vol > 0.1) || saoOleo > 0.05)
+    ? `<p class="clima">🌧 ${fmt(clima.i)} mm/h · ${BACIAS.map((b) => `Bacia ${b.tr} ${fmt(Math.min(110, (b.vol / BACIA_VUTIL) * 100))} %`).join(' · ')} · SAO: ${statusSAO()}${clima.obstr.size ? ' · obstruído: ' + [...clima.obstr].join(', ') : ''}</p>` : '';
+  if (scadaAba === 'unifilar') p.innerHTML = lc + svgUnifilar() + '<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · <b style="color:#e02a2a">■</b> DJ fechado <b style="color:#1e9e3a">■</b> DJ aberto · clique num DJ ou chave para manobrar</p>';
   else p.innerHTML = `<div class="soe">${eventos.slice().reverse().map((e) => `<div><span class="h">${e.h}</span><span class="t" style="color:${CORES_SOE[e.tipo] || '#ccc'}">${e.tipo}</span>${e.txt}</div>`).join('') || '<p class="leg">Sem eventos.</p>'}</div>`;
 }
 $('painelScada').addEventListener('click', (ev) => {
@@ -2736,6 +2739,7 @@ function aplicaLeveEtapa6() {
   ventoU.escala.value = leve ? 0 : 1;
   if (poeira) poeira.visible = !leve;
   if (luzesNoite?.userData.cones) luzesNoite.userData.cones.visible = !leve;
+  if (gotas) criaGotas();
 }
 function animaEtapa6(dt) {
   ventoU.tempo.value += dt;
@@ -2844,7 +2848,331 @@ function animaMenu(dt) {
 }
 renderMenu();
 
-window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+// ================================================================ ETAPA 8 – CHUVA, DRENAGEM E CONTENÇÃO AMBIENTAL (SAO)
+// Simulação DIDÁTICA (não substitui o cálculo hidráulico do projeto). Rede conforme CLA-CV-401 rev03 / Etapa 2D:
+//   bacia TR-2 (F-TR-01) → CO-03 → CX-13 ; bacia TR futuro (F-TR-02) → CO-02 → CX-12 ; bacia TR-1 (F-TR-03) → CO-01 → CO-02 → CX-12
+//   CX-12 → CX-13 → ferro fundido Ø250 (DR-TB-26) → CSAO (3 câmaras Ø2,86 m, NA máx −1,18 / mín −3,23).
+// Tempo acelerado 60× (1 s de tela = 1 min). Volume útil da bacia ≈ 16 m³ (54 m² internos, brita até −0,15 com 40 % de vazios,
+// parede até +0,10, descontada a base do trafo). Óleo do trafo adotado: 14 m³ (20 MVA). Saída da bacia por orifício: 6 m³/h com bacia cheia.
+const ACEL = 60, BACIA_VUTIL = 16.0, QMAX_BACIA = 6 / 3600, OLEO_TR = 14.0, SAO_OLEO_MAX = 13.0, FAIXA_CANALETA = 3.0;
+const clima = { i: 0, alvo: 0, molhado: 0, acum: 0, raioX: false, obstr: new Set(), tRel: 8, alarmes: new Set() };
+const BACIAS = [], CANAIS = [], CAIXAS = new Map(), POCAS = new Map();
+let saoOleo = 0, saoAgua = 0, grupoAgua = null, setasRX = null, segsFluxo = [], pecasDren = [];
+const qChuva = (A) => (clima.i / 3.6e6) * A;                       // m³/s sobre a área A (m²)
+const matAgua = new THREE.MeshStandardMaterial({ color: 0x5f8396, roughness: 0.06, metalness: 0.15, transparent: true, opacity: 0.62, depthWrite: false });
+const matOleo = new THREE.MeshPhysicalMaterial({ color: 0x2b2312, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.0, iridescence: 1, iridescenceIOR: 1.4, depthWrite: false });
+const texCorr = (() => { const c = document.createElement('canvas'); c.width = 64; c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#7aa7bf'; g.fillRect(0, 0, 64, 256); for (let i = 0; i < 40; i++) { g.strokeStyle = `rgba(235,248,255,${0.15 + Math.random() * 0.3})`; g.lineWidth = 1 + Math.random() * 2;
+    const y = Math.random() * 256; g.beginPath(); g.moveTo(Math.random() * 20, y); g.quadraticCurveTo(32, y + 8, 44 + Math.random() * 20, y + Math.random() * 6); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const matCorr = new THREE.MeshStandardMaterial({ map: texCorr, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.75, depthWrite: false });
+const matRaioX = new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false });
+
+function caixaDe(re) { const b = new THREE.Box3(); for (const p of pecas) if (re.test(p.userData.info?.nome || '')) b.union(new THREE.Box3().setFromObject(p)); return b; }
+function preparaDrenagem() {
+  BACIAS.length = 0; CANAIS.length = 0; CAIXAS.clear(); POCAS.forEach((m) => m.parent?.remove(m)); POCAS.clear();
+  if (grupoAgua) scene.remove(grupoAgua);
+  grupoAgua = new THREE.Group(); grupoAgua.name = 'Água (Etapa 8)'; scene.add(grupoAgua);
+  // ---- bacias de contenção dos trafos
+  for (const [n, tr, co] of [['01', 'TR-2', 'CO-03'], ['02', 'TR futuro', 'CO-02'], ['03', 'TR-1', 'CO-01']]) {
+    const bO = caixaDe(new RegExp(`^F-TR-${n}\\.PAR-O$`)), bL = caixaDe(new RegExp(`^F-TR-${n}\\.PAR-L$`)), bN = caixaDe(new RegExp(`^F-TR-${n}\\.PAR-N$`)), bS = caixaDe(new RegExp(`^F-TR-${n}\\.PAR-S$`)), laje = caixaDe(new RegExp(`^F-TR-${n}\\.LAJE$`));
+    if (bO.isEmpty() || laje.isEmpty()) continue;
+    const x0 = bO.max.x, x1 = bL.min.x, z0 = Math.min(bN.max.z, bS.max.z), z1 = Math.max(bN.min.z, bS.min.z), y0 = laje.max.y, y1 = bO.max.y;
+    const za = Math.min(z0, z1), zb = Math.max(z0, z1), w = x1 - x0, d = zb - za;
+    const agua = new THREE.Mesh(new THREE.BoxGeometry(w, 1, d), matAgua); agua.position.set((x0 + x1) / 2, y0, (za + zb) / 2); agua.scale.y = 0.001; agua.renderOrder = 4;
+    const oleo = new THREE.Mesh(new THREE.PlaneGeometry(w, d), matOleo.clone()); oleo.rotation.x = -Math.PI / 2; oleo.position.copy(agua.position); oleo.renderOrder = 5;
+    grupoAgua.add(agua, oleo);
+    const rot = criaEtiqueta(new THREE.Vector3((x0 + x1) / 2, y1 + 1.0, za - 0.3), 'bacia');
+    BACIAS.push({ n, tr, co, x0, x1, za, zb, y0, y1, area: w * d, vol: 0, oleo: 0, fonteOleo: 0, agua, oleoMesh: oleo, rot, alarme: false });
+  }
+  // ---- canaletas de cabos (fundo .F, paredes .PE/.PD, tampas)
+  for (const p of pecas) {
+    const nm = p.userData.info?.nome || '', m = nm.match(/^(C-CCPR?\d-\d+)\.F$/); if (!m) continue;
+    const b = new THREE.Box3().setFromObject(p), s = b.getSize(new THREE.Vector3()), emX = s.x > s.z, L = Math.max(s.x, s.z), larg = Math.min(s.x, s.z) - 0.14;
+    const topo = caixaDe(new RegExp(`^${m[1]}\\.(PE|PD)$`)).max.y || b.max.y + 0.68;
+    const geo = new THREE.BoxGeometry(emX ? L : larg, 1, emX ? larg : L);
+    const mesh = new THREE.Mesh(geo, matCorr); mesh.position.set((b.min.x + b.max.x) / 2, b.max.y, (b.min.z + b.max.z) / 2); mesh.scale.y = 0.001; mesh.renderOrder = 4;
+    if (!emX) { const uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i)); }
+    grupoAgua.add(mesh);
+    const vmax = L * larg * (topo - b.max.y);
+    CANAIS.push({ nome: m[1], b, L, area: L * FAIXA_CANALETA, vmax, vol: 0, qmax: 2 * (90 / 3.6e6) * L * FAIXA_CANALETA, mesh, y0: b.max.y, y1: topo, emX, alarme: false });
+  }
+  // ---- caixas de drenagem (anéis/paredes) – nível só visível no raio-X (ficam tampadas)
+  for (const p of pecas) {
+    const nm = p.userData.info?.nome || '', m = nm.match(/^DR-(CX-\d+|CO-\d+|CI\d-\d+|CS-\d+)\.(ANEIS|PAREDES)$/); if (!m) continue;
+    const b = new THREE.Box3().setFromObject(p), s = b.getSize(new THREE.Vector3()), r = Math.min(s.x, s.z) / 2 - 0.07;
+    const cil = m[2] === 'ANEIS' ? new THREE.CylinderGeometry(r, r, 1, 24) : new THREE.BoxGeometry(s.x - 0.3, 1, s.z - 0.3);
+    const mesh = new THREE.Mesh(cil, matAgua); mesh.position.set((b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2); mesh.scale.y = 0.001; mesh.visible = false; mesh.renderOrder = 4;
+    grupoAgua.add(mesh);
+    CAIXAS.set(m[1], { b, mesh, nivel: 0, transb: 0, y0: b.min.y, y1: b.max.y });
+  }
+  // CSAO: nível de água entre −3,23 e −1,18 + lâmina de óleo
+  const csao = caixaDe(/^CSAO-01\.R\d\.A\d$/);
+  if (!csao.isEmpty()) CAIXAS.set('CSAO', { b: csao, mesh: null, nivel: 0.0, y0: csao.min.y, y1: csao.max.y });
+  // ---- peças da rede para o raio-X e setas de escoamento (tubos e meias-canas: do ponto alto para o baixo)
+  pecasDren = pecas.filter((p) => /^(DR-|C-CCP|CSAO-01|F-TR-0\d\.(PAR|LAJE))/.test(p.userData.info?.nome || ''));
+  segsFluxo = [];
+  for (const p of pecas) {
+    const nm = p.userData.info?.nome || ''; if (!/^DR-(TB|MC)-/.test(nm)) continue;
+    p.traverse((m) => { if (!m.isMesh) return; for (const [a, b] of eixoDaMalha(m)) { const [s0, s1] = a.y >= b.y ? [a, b] : [b, a]; if (s0.distanceTo(s1) > 0.5) segsFluxo.push([s0, s1]); } });
+  }
+  if (setasRX) { scene.remove(setasRX); setasRX.geometry.dispose(); }
+  const nSet = Math.min(900, segsFluxo.reduce((s, [a, b]) => s + Math.max(1, Math.floor(a.distanceTo(b) / 2.5)), 0));
+  const geoS = new THREE.ConeGeometry(0.11, 0.32, 8); geoS.rotateX(Math.PI / 2);
+  setasRX = new THREE.InstancedMesh(geoS, new THREE.MeshBasicMaterial({ color: 0xbaf6ff, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 }), Math.max(1, nSet));
+  setasRX.visible = false; setasRX.renderOrder = 9; setasRX.frustumCulled = false; setasRX.raycast = () => {}; scene.add(setasRX);
+  atualizaEtiquetasBacia();
+}
+
+// ---------------------------------------------------------------- balanço hídrico (a cada quadro, tempo acelerado)
+function caminhoBacia(bc) { return bc.n === '01' ? ['CO-03', 'CX-13'] : ['CO-02', 'CX-12', 'CX-13']; }
+function simulaDrenagem(dt) {
+  clima.i += (clima.alvo - clima.i) * Math.min(1, dt / 5);
+  if (clima.i < 0.05) clima.i = 0;
+  const ds = dt * ACEL;
+  clima.acum += (clima.i / 3600) * ds;
+  clima.molhado = THREE.MathUtils.clamp(clima.molhado + (clima.i > 1 ? ds / 900 : -ds / 5400), 0, 1);  // molha em ~15 min, seca em ~1,5 h
+  let qSAO = 0, oSAO = 0;
+  for (const bc of BACIAS) {
+    const obstr = caminhoBacia(bc).some((c) => clima.obstr.has(c));
+    const qin = qChuva(bc.area);
+    if (bc.fonteOleo > 0) { const q = Math.min(bc.fonteOleo, (0.3 / 60) * ds); bc.fonteOleo -= q; bc.oleo += q; bc.vol += q; }
+    const f = Math.min(1.2, bc.vol / BACIA_VUTIL), qout = obstr ? 0 : QMAX_BACIA * Math.sqrt(Math.max(0, f));
+    const sai = Math.min(bc.vol, qout * ds), fo = bc.vol > 0 ? bc.oleo / bc.vol : 0;
+    bc.vol = Math.max(0, bc.vol + qin * ds - sai); bc.oleo = Math.max(0, bc.oleo - sai * fo);
+    if (bc.vol > BACIA_VUTIL * 1.1) bc.vol = BACIA_VUTIL * 1.1;                               // transborda
+    qSAO += sai; oSAO += sai * fo;
+    const nivel = bc.vol / BACIA_VUTIL, pct = nivel * 100;
+    if (pct >= 85 && !bc.alarme) { bc.alarme = true; alarmeAmbiental(`ALERTA AMBIENTAL: Bacia de contenção ${bc.tr} acima de 85 % (${fmt(pct)} %)${bc.oleo > 0.05 ? ` com ${fmt(bc.oleo, 1)} m³ de óleo` : ''}.`); }
+    else if (pct < 80 && bc.alarme) { bc.alarme = false; registraEvento(`Bacia ${bc.tr} normalizada (${fmt(pct)} %)`, 'AMBIENTAL'); }
+    const h = (bc.y1 - bc.y0) * Math.min(1.05, nivel);
+    bc.agua.scale.y = Math.max(0.001, h); bc.agua.position.y = bc.y0 + h / 2;
+    bc.oleoMesh.position.y = bc.y0 + h + 0.004; bc.oleoMesh.material.opacity = Math.min(0.85, bc.oleo * 0.25);
+  }
+  // CSAO: água passa (sai pela CI3-01); o óleo fica retido nas câmaras
+  saoOleo = Math.min(SAO_OLEO_MAX * 1.2, saoOleo + oSAO); saoAgua = qSAO / Math.max(ds, 1e-6);
+  const fSao = saoOleo / SAO_OLEO_MAX;
+  if (fSao >= 0.85 && !clima.alarmes.has('SAO')) { clima.alarmes.add('SAO'); alarmeAmbiental(`ALERTA AMBIENTAL: CSAO com ${fmt(saoOleo, 1)} m³ de óleo retido (${fmt(fSao * 100)} % da capacidade) – acionar caminhão de sucção.`); }
+  // canaletas de cabos
+  for (const c of CANAIS) {
+    const obstr = clima.obstr.has(c.nome), qin = qChuva(c.area), f = c.vol / c.vmax;
+    const qout = (obstr ? 0.01 : 1) * c.qmax * Math.sqrt(Math.max(0, f));
+    c.vol = THREE.MathUtils.clamp(c.vol + (qin - qout) * ds, 0, c.vmax * 1.02);
+    const nivel = c.vol / c.vmax, h = (c.y1 - c.y0) * Math.min(1, nivel);
+    c.mesh.scale.y = Math.max(0.001, h); c.mesh.position.y = c.y0 + h / 2;
+    if (nivel >= 0.85 && !c.alarme) { c.alarme = true; alarmeAmbiental(`ALAGAMENTO DE CANALETA: ${c.nome} com ${fmt(nivel * 100)} % de lâmina d'água${obstr ? ' (grelha obstruída)' : ''} – risco aos cabos de controle.`); }
+    else if (nivel < 0.7 && c.alarme) { c.alarme = false; registraEvento(`Canaleta ${c.nome} normalizada`, 'AMBIENTAL'); }
+  }
+  texCorr.offset.y -= dt * 0.25 * Math.min(1, clima.i / 30 + 0.1);
+  // caixas: nível proporcional à vazão que passa; obstruída → enche e transborda (poça no pátio)
+  const vazao = { 'CO-03': 0, 'CO-02': 0, 'CO-01': 0, 'CX-12': 0, 'CX-13': 0 };
+  for (const bc of BACIAS) { const q = qChuva(bc.area); for (const c of caminhoBacia(bc)) vazao[c] = (vazao[c] || 0) + q; if (bc.n === '03') vazao['CO-01'] += q; }
+  for (const [nome, cx] of CAIXAS) {
+    if (!cx.mesh) continue;
+    const obstr = clima.obstr.has(nome);
+    let alvo = obstr ? (clima.i > 0 ? 1 : cx.nivel) : Math.min(0.85, ((vazao[nome] || qChuva(60)) / 0.004) * 0.9 + (clima.i > 0 ? 0.05 : 0));
+    if (!obstr && clima.i === 0) alvo = 0;
+    cx.nivel += (alvo - cx.nivel) * Math.min(1, ds / 600);
+    const h = (cx.y1 - cx.y0) * cx.nivel; cx.mesh.scale.y = Math.max(0.001, h); cx.mesh.position.y = cx.y0 + h / 2;
+    if (obstr && cx.nivel > 0.97 && clima.i > 0) {
+      cx.transb += (vazao[nome] || qChuva(80)) * ds;
+      if (!POCAS.has(nome)) { const pc = new THREE.Mesh(new THREE.CircleGeometry(1, 40), matAgua); pc.rotation.x = -Math.PI / 2;
+        const c = cx.b.getCenter(new THREE.Vector3()); pc.position.set(c.x, (pontoNoChao(c.x, c.z, cx.b.max.y + 0.5) ?? cx.b.max.y) + 0.03, c.z); pc.renderOrder = 4; grupoAgua.add(pc); POCAS.set(nome, pc);
+        alarmeAmbiental(`TRANSBORDAMENTO: caixa ${nome} obstruída – água acumulando no pátio.`); }
+    }
+    const pc = POCAS.get(nome); if (pc) { const r = Math.min(4.5, Math.sqrt(cx.transb / (Math.PI * 0.03)) + 0.6); pc.scale.setScalar(r); }
+  }
+}
+function alarmeAmbiental(msg) { registraEvento(msg, 'AMBIENTAL'); alerta(msg, 'aviso'); bip(); }
+
+// ---------------------------------------------------------------- etiquetas das bacias e telemetria
+function statusSAO() { const f = saoOleo / SAO_OLEO_MAX; return saoOleo < 0.05 ? 'Normal' : f < 0.85 ? `Óleo retido ${fmt(saoOleo, 1)} m³` : 'CRÍTICO'; }
+function atualizaEtiquetasBacia() {
+  for (const bc of BACIAS) {
+    const pct = (bc.vol / BACIA_VUTIL) * 100, el = bc.rot.element;
+    el.className = `etq bacia ${pct >= 85 ? 'crit' : pct >= 60 ? 'aten' : ''}`;
+    el.innerHTML = `<b>Bacia ${bc.tr}: ${fmt(Math.min(110, pct))} %</b><span>SAO: ${statusSAO()}${bc.oleo > 0.05 ? ` · óleo ${fmt(bc.oleo, 1)} m³` : ''}</span>`;
+    bc.rot.visible = etiquetasOn && (clima.i > 0 || pct > 1 || bc.oleo > 0 || clima.raioX);
+  }
+  const t = $('teleClima'); if (!t) return;
+  const cmax = CANAIS.reduce((m, c) => (c.vol / c.vmax > m.f ? { f: c.vol / c.vmax, n: c.nome } : m), { f: 0, n: '–' });
+  t.innerHTML = `<div><b>Chuva:</b> ${fmt(clima.i, 0)} mm/h · acumulada ${fmt(clima.acum, 1)} mm</div>` +
+    BACIAS.map((b) => `<div><b>Bacia ${b.tr}:</b> ${fmt(Math.min(110, (b.vol / BACIA_VUTIL) * 100))} % (${fmt(b.vol, 1)} de ${fmt(BACIA_VUTIL, 0)} m³)${b.oleo > 0.05 ? ` · óleo ${fmt(b.oleo, 1)} m³` : ''}${caminhoBacia(b).some((c) => clima.obstr.has(c)) ? ' · <span class="crit">saída obstruída</span>' : ''}</div>`).join('') +
+    `<div><b>CSAO:</b> ${statusSAO()} · vazão ${fmt(saoAgua * 3600, 1)} m³/h</div>` +
+    `<div><b>Canaleta mais cheia:</b> ${cmax.n} · ${fmt(cmax.f * 100)} %</div>` +
+    (clima.obstr.size ? `<div class="crit">Obstruído: ${[...clima.obstr].join(', ')}</div>` : '');
+}
+
+// ---------------------------------------------------------------- visual da chuva: gotas, céu carregado, superfícies molhadas, relâmpagos
+let gotas = null;
+function criaGotas() {
+  if (gotas) { scene.remove(gotas); gotas.geometry.dispose(); }
+  const N = leve ? 7000 : 24000, pos = new Float32Array(N * 6), ext = new Float32Array(N * 2), sem = new Float32Array(N * 2);
+  for (let i = 0; i < N; i++) { const x = (Math.random() - 0.5) * 80, y = Math.random() * 40, z = (Math.random() - 0.5) * 80, s = Math.random();
+    pos.set([x, y, z, x, y, z], i * 6); ext[i * 2] = 0; ext[i * 2 + 1] = 1; sem[i * 2] = sem[i * 2 + 1] = s; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('ext', new THREE.BufferAttribute(ext, 1)); g.setAttribute('sem', new THREE.BufferAttribute(sem, 1));
+  const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+    uniforms: { tempo: ventoU.tempo, cam: { value: new THREE.Vector3() }, dens: { value: 1 }, cor: { value: new THREE.Color(0xc8d6e2) } },
+    vertexShader: `attribute float ext; attribute float sem; uniform float tempo; uniform vec3 cam; uniform float dens; varying float vA;
+      void main(){ vec3 p = position; float v = 13.0 + sem * 6.0; p.y = mod(p.y - tempo * v, 40.0); p.x += p.y * 0.08;
+        p.x = cam.x + mod(p.x - cam.x + 40.0, 80.0) - 40.0; p.z = cam.z + mod(p.z - cam.z + 40.0, 80.0) - 40.0; p.y += cam.y - 14.0;
+        p.y += ext * 0.55; p.x += ext * 0.045; vA = (sem < dens ? 1.0 : 0.0) * (0.35 + 0.4 * ext);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+    fragmentShader: `uniform vec3 cor; varying float vA; void main(){ if (vA <= 0.0) discard; gl_FragColor = vec4(cor, vA * 0.55); }` });
+  gotas = new THREE.LineSegments(g, m); gotas.frustumCulled = false; gotas.visible = false; gotas.name = 'Chuva'; scene.add(gotas);
+}
+let baseClima = null, flash = 0, proxRaio = 6;
+const COR_TEMP = { zenite: new THREE.Color(0x3f4852), meio: new THREE.Color(0x667079), horizonteSol: new THREE.Color(0x8c8f92), horizonteOposto: new THREE.Color(0x7d848a) };
+function guardaBaseClima() {
+  if (baseClima) return;
+  const u = sky.material.uniforms;
+  baseClima = { sky: Object.fromEntries(Object.keys(COR_TEMP).map((k) => [k, u[k].value.clone()])), sol: sol.intensity, hemiI: hemi.intensity, hemiC: hemi.color.clone(),
+    fog: scene.fog.color.clone(), dens: scene.fog.density, env: scene.environmentIntensity, mats: [] };
+  modelo.traverse((o) => { if (!o.isMesh) return; for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+    if (m?.isMeshStandardMaterial && !m.userData._baseRough && ['brita', 'concreto', 'metal', 'pvc', null, undefined].includes(m.userData.tipo)) {
+      m.userData._baseRough = m.roughness; m.userData._baseCor = m.color.clone(); baseClima.mats.push(m); } } });
+}
+function aplicaClimaVisual(dt) {
+  if (!modelo) return;
+  const s = THREE.MathUtils.clamp(clima.i / 90, 0, 1), w = clima.molhado;
+  if (s > 0 || w > 0) guardaBaseClima();
+  if (!baseClima) return;
+  if (gotas) { gotas.visible = clima.i > 0.5 && !termo; gotas.material.uniforms.cam.value.copy(camera.position); gotas.material.uniforms.dens.value = Math.min(1, clima.i / 90 + 0.12); }
+  if (!noite && !termo) {
+    const u = sky.material.uniforms;
+    for (const k of Object.keys(COR_TEMP)) u[k].value.copy(baseClima.sky[k]).lerp(COR_TEMP[k], s * 0.9);
+    sol.intensity = baseClima.sol * (1 - 0.82 * s);
+    hemi.color.copy(baseClima.hemiC).lerp(new THREE.Color(0x8d98a3), s);
+    hemi.intensity = baseClima.hemiI * (1 + 0.2 * s) + flash * 6;
+    scene.fog.color.copy(baseClima.fog).lerp(new THREE.Color(0x8b939b), s); scene.fog.density = baseClima.dens + 0.0032 * s;
+    scene.environmentIntensity = baseClima.env * (1 - 0.35 * s) + flash * 2;
+  } else if (noite && flash > 0) { scene.background?.isColor && scene.background.setRGB(0.03 + flash * 0.5, 0.04 + flash * 0.5, 0.08 + flash * 0.6); hemi.intensity = 0.035 + flash * 3; }
+  for (const m of baseClima.mats) {           // superfície molhada: menos rugosa (reflexo especular) e um pouco mais escura
+    m.roughness = m.userData._baseRough * (1 - 0.6 * w);
+    m.color.copy(m.userData._baseCor).multiplyScalar(1 - (m.userData.tipo === 'metal' ? 0.05 : 0.22) * w);
+  }
+  // relâmpago distante no temporal
+  if (flash > 0) flash = Math.max(0, flash - dt * 4);
+  if (clima.i >= 60) { proxRaio -= dt; if (proxRaio <= 0) { proxRaio = 7 + Math.random() * 11; relampago(); } }
+}
+function relampago() {
+  flash = 1; setTimeout(() => (flash = 0.8), 120); setTimeout(() => (flash = 0.5), 260);
+  registraEvento('Descarga atmosférica distante (relâmpago)', 'AMBIENTAL');
+  setTimeout(() => tocaTrovao(), 1200 + Math.random() * 3000);
+}
+
+// ---------------------------------------------------------------- som: chuva (ruído rosa filtrado), corona nas buchas molhadas e trovão
+const somChuva = { ok: false };
+function montaSomChuva() {
+  if (somChuva.ok) return; const ctx = listener.context; somChuva.ok = true;
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), d = nb.getChannelData(0); let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; b0 = 0.99765 * b0 + w * 0.099; b1 = 0.963 * b1 + w * 0.2965; b2 = 0.57 * b2 + w * 1.0526; d[i] = (b0 + b1 + b2 + w * 0.4) * 0.12 + (Math.random() < 0.0015 ? (Math.random() - 0.5) * 1.2 : 0); }
+  const src = ctx.createBufferSource(); src.buffer = nb; src.loop = true;
+  const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 450; const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7000;
+  somChuva.g = ctx.createGain(); somChuva.g.gain.value = 0; src.connect(hp).connect(lp).connect(somChuva.g).connect(ctx.destination);
+  const lp2 = ctx.createBiquadFilter(); lp2.type = 'lowpass'; lp2.frequency.value = 260; somChuva.grave = ctx.createGain(); somChuva.grave.gain.value = 0; src.connect(lp2).connect(somChuva.grave).connect(ctx.destination);
+  src.start();
+  // corona: chiado agudo modulado em 120 Hz, posicional nas buchas 69 kV energizadas
+  somChuva.corona = [];
+  const nb2 = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d2 = nb2.getChannelData(0); for (let i = 0; i < d2.length; i++) d2[i] = (Math.random() * 2 - 1) * (Math.random() < 0.02 ? 2.5 : 0.5);
+  for (const t of TRAFOS) {
+    if (!t.pos) continue;
+    const s2 = ctx.createBufferSource(); s2.buffer = nb2; s2.loop = true;
+    const hp2 = ctx.createBiquadFilter(); hp2.type = 'highpass'; hp2.frequency.value = 3200;
+    const am = ctx.createGain(); am.gain.value = 0.5; const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = 120; const og = ctx.createGain(); og.gain.value = 0.5; o.connect(og).connect(am.gain);
+    const g = ctx.createGain(); g.gain.value = 0;
+    s2.connect(hp2).connect(am).connect(g); s2.start(); o.start();
+    const pa = new THREE.PositionalAudio(listener); pa.setNodeSource(g); pa.setRefDistance(3); pa.setRolloffFactor(1.4);
+    const alvo = new THREE.Object3D(); alvo.position.copy(t.pos).setY(t.pos.y + 2.5); scene.add(alvo); alvo.add(pa);
+    somChuva.corona.push({ t, g });
+  }
+}
+function atualizaSomChuva() {
+  if (!somChuva.ok) { if (clima.alvo > 0 && audioLigado) montaSomChuva(); else return; }
+  const ctx = listener.context, k = audioLigado && !menuAberto ? 1 : 0, s = Math.min(1, clima.i / 90);
+  somChuva.g.gain.setTargetAtTime(k * (0.08 + 0.42 * s) * (clima.i > 0.5 ? 1 : 0), ctx.currentTime, 0.4);
+  somChuva.grave.gain.setTargetAtTime(k * 0.5 * s * s, ctx.currentTime, 0.4);
+  for (const c of somChuva.corona) c.g.gain.setTargetAtTime(k * (TOPO.estadoNo(c.t.h) === 'ENERGIZADO' ? 0.22 * clima.molhado * Math.min(1, clima.i / 40 + 0.2) : 0), ctx.currentTime, 0.8);
+}
+function tocaTrovao() {
+  if (!audioLigado) return;
+  try { const s = new THREE.Audio(listener); s.setBuffer(SONS.trovao || (SONS.trovao = bufferDe(5.5, (d, sr) => { let lp = 0, lp2 = 0;
+    for (let i = 0; i < d.length; i++) { const t = i / sr, w = Math.random() * 2 - 1; lp += 0.02 * (w - lp); lp2 += 0.004 * (w - lp2);
+      const env = Math.exp(-t / 1.6) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 0.9 * t) ** 2); d[i] = (lp * 3 + lp2 * 8) * env + w * Math.exp(-t / 0.05) * 0.15; } })));
+    s.setVolume(0.55 + Math.random() * 0.3); s.setPlaybackRate(0.8 + Math.random() * 0.3); s.play(); } catch (e) { /* sem áudio */ }
+}
+
+// ---------------------------------------------------------------- raio-X da drenagem (azul-ciano, setas de escoamento, pontos de acúmulo)
+let salvoRX = null;
+function alternaRaioX() {
+  clima.raioX = !clima.raioX;
+  document.querySelector('#painelClima [data-a=raiox]')?.classList.toggle('ativo', clima.raioX);
+  if (clima.raioX) {
+    salvoRX = [];
+    for (const p of pecasDren) p.traverse((m) => { if (m.isMesh && !m.userData.realce) { salvoRX.push([m, m.material, m.layers.mask]); m.material = matRaioX; m.layers.set(0); } });
+    grupoAgua.traverse((m) => { if (m.isMesh) { m.material = m.material.clone(); m.material.depthTest = false; m.material.opacity = Math.max(0.75, m.material.opacity); } });
+    CAIXAS.forEach((c) => c.mesh && (c.mesh.visible = true));
+    setasRX.visible = true;
+    registraEvento('Modo raio-X da drenagem ativado', 'AMBIENTAL');
+  } else {
+    for (const [m, mat, mask] of salvoRX || []) { m.material = mat; m.layers.mask = mask; }
+    grupoAgua.traverse((m) => { if (m.isMesh) m.material = m.material.map ? matCorr : (m.material.iridescence ? m.material : matAgua); });
+    BACIAS.forEach((b) => { b.oleoMesh.material.depthTest = true; });
+    CAIXAS.forEach((c) => c.mesh && (c.mesh.visible = false));
+    setasRX.visible = false;
+  }
+  atualizaEtiquetasBacia();
+}
+const _M = new THREE.Matrix4(), _Q = new THREE.Quaternion(), _S = new THREE.Vector3(1, 1, 1), _P = new THREE.Vector3(), _Z = new THREE.Vector3(0, 0, 1);
+function animaSetas() {
+  if (!clima.raioX || !setasRX) return;
+  const t = ventoU.tempo.value; let k = 0, n = setasRX.count;
+  for (const [a, b] of segsFluxo) {
+    const L = a.distanceTo(b), m = Math.max(1, Math.floor(L / 2.5)), dir = b.clone().sub(a).normalize(); _Q.setFromUnitVectors(_Z, dir);
+    for (let i = 0; i < m && k < n; i++, k++) { const s = ((i * 2.5 + t * 1.6) % (m * 2.5)) / (m * 2.5); _P.copy(a).lerp(b, s); _M.compose(_P, _Q, _S); setasRX.setMatrixAt(k, _M); }
+  }
+  setasRX.count = k; setasRX.instanceMatrix.needsUpdate = true;
+  const pul = 0.9 + 0.35 * Math.sin(t * 5);
+  POCAS.forEach((pc) => (pc.material = pc.material));
+  for (const c of CAIXAS.values()) if (c.mesh) c.mesh.material.color?.setHex(c.nivel > 0.9 ? 0xff4dd2 : 0x5f8396);
+  BACIAS.forEach((b) => b.agua.material.color?.setHex(b.vol / BACIA_VUTIL > 0.6 ? (pul > 1 ? 0xff4dd2 : 0xc23aa8) : 0x5f8396));
+}
+
+// ---------------------------------------------------------------- painel 🌧 Chuva / Drenagem
+let tClima = 0;
+function defineChuva(mmh) {
+  clima.alvo = mmh; if (!gotas) criaGotas();
+  if (mmh > 0) { listener.context.resume(); if (audioLigado) montaSomChuva(); }
+  document.querySelectorAll('#painelClima [data-chuva]').forEach((b) => b.classList.toggle('ativo', Number(b.dataset.chuva) === mmh));
+  registraEvento(mmh ? `Chuva ${mmh >= 90 ? 'TEMPORAL' : 'moderada'}: ${mmh} mm/h` : 'Chuva encerrada', 'AMBIENTAL');
+}
+$('painelClima').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.classList.contains('fechar')) { $('painelClima').classList.add('oculto'); $('btClima').classList.remove('ativo'); return; }
+  if (b.dataset.chuva !== undefined) { defineChuva(Number(b.dataset.chuva)); return; }
+  const a = b.dataset.a;
+  if (a === 'obstr') { const k = $('selObstr').value; if (clima.obstr.has(k)) { clima.obstr.delete(k); registraEvento(`${k} desobstruída`, 'AMBIENTAL'); } else { clima.obstr.add(k); registraEvento(`OBSTRUÇÃO simulada: ${k}`, 'AMBIENTAL'); alerta(`Obstrução simulada em ${k}.`, 'info'); } }
+  else if (a === 'vaz') { const n = $('selVaz').value, bc = BACIAS.find((x) => x.n === n); if (bc && bc.fonteOleo <= 0 && bc.oleo < 0.05) { bc.fonteOleo = OLEO_TR; alarmeAmbiental(`VAZAMENTO DE ÓLEO ISOLANTE no ${bc.tr}: óleo escoando para a bacia de contenção (${fmt(OLEO_TR)} m³).`); } }
+  else if (a === 'raiox') alternaRaioX();
+  else if (a === 'limpa') {
+    clima.obstr.clear(); BACIAS.forEach((x) => { x.vol = 0; x.oleo = 0; x.fonteOleo = 0; x.alarme = false; }); CANAIS.forEach((c) => { c.vol = 0; c.alarme = false; });
+    CAIXAS.forEach((c) => { c.nivel = 0; c.transb = 0; }); POCAS.forEach((m) => m.parent?.remove(m)); POCAS.clear(); saoOleo = 0; clima.alarmes.clear();
+    registraEvento('Drenagem desobstruída, bacias esgotadas e CSAO limpa (caminhão de sucção)', 'AMBIENTAL');
+  }
+  atualizaEtiquetasBacia(); renderPainelClima();
+});
+function renderPainelClima() {
+  document.querySelector('#painelClima [data-a=obstr]').textContent = clima.obstr.has($('selObstr').value) ? '✔ Desobstruir' : '⛔ Simular obstrução';
+}
+$('selObstr').addEventListener('change', renderPainelClima);
+$('btClima').addEventListener('click', () => { const on = !$('painelClima').classList.toggle('oculto'); $('btClima').classList.toggle('ativo', on); if (on) { atualizaEtiquetasBacia(); renderPainelClima(); } });
+function animaEtapa8(dt) {
+  if (!BACIAS.length && !CANAIS.length) return;
+  simulaDrenagem(dt); aplicaClimaVisual(dt); animaSetas();
+  tClima += dt; if (tClima > 0.5) { tClima = 0; atualizaEtiquetasBacia(); atualizaSomChuva(); }
+}
+
+window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -2868,7 +3196,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaMenu(dt); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaMenu(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   if (leve) renderer.render(scene, camera); else composer.render();
   css2d.render(scene, camera);

@@ -233,3 +233,20 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
 svg.unifilar .cod { fill: #7fdcff; font-size: 8.6px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
 svg.unifilar .cod.terra { fill: #ffd84d; }
 .codop { color: #7fdcff; font-family: ui-monospace, Consolas, monospace; }
+
+/* ---------- Etapa 8: chuva e drenagem ---------- */
+#painelClima { position: fixed; left: 12px; bottom: 92px; width: 330px; z-index: 19; background: rgba(15,23,34,.78); border: 1px solid rgba(255,255,255,.14);
+  backdrop-filter: blur(10px); border-radius: 10px; color: #e8edf2; font-size: 12.5px; }
+#painelClima header { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; font-weight: 700; border-bottom: 1px solid rgba(255,255,255,.1); }
+#painelClima header .fechar { background: none; border: 0; color: #9fb0c2; font-size: 18px; cursor: pointer; }
+#painelClima .corpo { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+#painelClima .seg { display: flex; gap: 4px; } #painelClima .seg button { flex: 1; }
+#painelClima button { background: rgba(255,255,255,.07); color: #e8edf2; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; padding: 5px 7px; cursor: pointer; font: inherit; font-size: 11.5px; }
+#painelClima button.ativo { background: rgba(31,150,210,.35); border-color: #5fe3ff; box-shadow: 0 0 8px rgba(95,227,255,.4); }
+#painelClima .acoes { display: flex; gap: 4px; flex-wrap: wrap; }
+#painelClima select { width: 100%; margin-top: 2px; background: #1b2633; color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 3px; }
+#teleClima { background: rgba(0,0,0,.25); border-radius: 6px; padding: 6px 8px; line-height: 1.55; font-size: 11.5px; }
+#teleClima .crit, #painelClima .crit { color: #ff7a70; font-weight: 700; }
+#painelClima .nota { color: #7f93a8; font-size: 10.5px; margin: 0; }
+.etq.bacia { border-left-color: #5fe3ff; } .etq.bacia.aten { border-left-color: #ffb347; } .etq.bacia.crit { border-left-color: #ff3b30; box-shadow: 0 0 10px rgba(255,59,48,.6); }
+#corpoScada .clima { margin: 0 0 6px; padding: 4px 8px; border-radius: 6px; background: rgba(95,227,255,.1); color: #9feaff; font-size: 11.5px; }
