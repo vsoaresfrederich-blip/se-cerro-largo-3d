@@ -1684,6 +1684,7 @@ function iniciaSim() {
   for (const t of TRAFOS) { t.rot?.parent?.remove(t.rot); t.rot = null; }
   realces.forEach((l) => l.forEach((m) => m.parent?.remove(m))); realces.clear(); noHover = null;
   iniciaElementos(); condutores.length = 0; malhasCond.length = 0; ocupado = false; esperas.length = 0; quentes.length = 0; defeitos.clear(); colisores = null;
+  grupoZonas.clear(); zonasPorNo.clear(); segVivos.length = 0; areasIsoladas.forEach((g) => scene.remove(g)); areasIsoladas.clear();
 }
 function preparaSimulador() {
   // polos animados e peças por equipamento
@@ -1722,7 +1723,8 @@ function recalcula(inicial = false) {
   calculaCargas();
   atualizaSomTR(inicial); atualizaSomVent(); atualizaUI();
   if (noHover && !termo) realceNo(noHover);
-  if (!recalculando) { recalculando = true; try { confereDefeitos(); verificaCenario(); } finally { recalculando = false; } }
+  if (!recalculando) { recalculando = true; try { confereDefeitos(); confereAreas(); verificaCenario(); } finally { recalculando = false; } }
+  atualizaZonas();
   renderScada(); if (termo) aplicaTermo();
 }
 function atualizaUI() { atualizaEtiquetas(); renderPainel(); }
@@ -1768,6 +1770,8 @@ function renderPainel() {
   h += djs.length ? `<button data-acao="dj" class="${djAberto ? 'verde' : 'verm'}">Disjuntor: ${djAberto ? 'Fechar' : 'Abrir'}</button>` : '<span class="nota">Sem disjuntor 69 kV: abra o DG-05 (saída 23,1 kV do TR-1) antes de manobrar a SC-03.</span>';
   if (chs.length) h += `<button data-acao="ch" class="${chAbertas ? 'verde' : 'verm'}">Chaves: ${chAbertas ? 'Fechar' : 'Abrir'}</button>`;
   h += '</div>';
+  const trVao = { AT1: 'TR-2', MT1: 'TR-2', AT2: 'TR-1', MT2: 'TR-1' }[vaoSel];
+  if (trVao) h += `<div class="linha"><button data-acao="isolar" data-tr="${trVao}" class="${areasIsoladas.has(trVao) ? 'verde' : ''}">🚧 ${areasIsoladas.has(trVao) ? 'Retirar delimitação' : 'Isolar área de manutenção'} (${trVao})</button></div>`;
   if (vaoSel === 'LT') h += `<div class="linha">LT 69 kV (outra ponta): <b class="${linhaRemota ? 'en' : 'de'}">${linhaRemota ? 'ENERGIZADA' : 'DESLIGADA'}</b><button data-acao="linha">${linhaRemota ? 'Desligar na outra ponta' : 'Religar na outra ponta'}</button></div>`;
   h += '<table class="eqs">' + els.map((e) => `<tr><td><b>${e.id}</b><small>${TIPO_TXT[e.tipo]} · ${e.desc}</small></td><td>${chipEstado(e)}</td><td><button data-op="${e.id}" ${e.mov || ocupado ? 'disabled' : ''}>${e.fechado ? 'Abrir' : 'Fechar'}</button></td></tr>`).join('') + '</table>';
   h += `<p class="leg"><span class="dot en"></span>energizado <span class="dot de"></span>desenergizado <span class="dot at"></span>aterrado · clique num DJ ou chave no pátio para selecionar o vão</p></div>`;
@@ -1780,6 +1784,7 @@ $('painelManobra').addEventListener('click', (ev) => {
   else if (b.dataset.op) operar(b.dataset.op, 'alternar');
   else if (b.dataset.acao === 'dj') operaVaoDJ();
   else if (b.dataset.acao === 'ch') operaVaoChaves();
+  else if (b.dataset.acao === 'isolar') isolaArea(b.dataset.tr);
   else if (b.dataset.acao === 'linha') {
     if (linhaRemota) { linhaRemota = false; registraEvento('LT 69 kV desligada na outra ponta'); }
     else { const t = topologia(estadoAtual(), true); if (t.curto) { alerta(MSG.terra, 'erro'); bip(); return; } linhaRemota = true; registraEvento('LT 69 kV religada na outra ponta'); }
@@ -2027,7 +2032,7 @@ function confereDefeitos() {
 
 // ---------------------------------------------------------------- reset do estado (início dos cenários)
 function resetEstado() {
-  linhaRemota = true; defeitos.clear(); if (alarmeAtivo) { alarmeAtivo = false; alarmeSom?.isPlaying && alarmeSom.stop(); $('bannerTrip').classList.add('oculto'); }
+  linhaRemota = true; defeitos.clear(); areasIsoladas.forEach((g) => scene.remove(g)); areasIsoladas.clear(); if (alarmeAtivo) { alarmeAtivo = false; alarmeSom?.isPlaying && alarmeSom.stop(); $('bannerTrip').classList.add('oculto'); }
   for (const [id, , , , , x] of ELEMENTOS) {
     const e = ELEM[id]; e.fechado = !x.aberta; e.terra = false; e.mov = null;
     for (const c of e.polos) { c.t = c.alvo = e.fechado ? 0 : 1; c.arco = 0; c.arcoForca = 0;
@@ -2053,7 +2058,7 @@ const CENARIOS = [
       { txt: 'Confirme as barras P1 e P2 energizadas pelo TR-1.', ok: () => trDoNo('BP1') === 'TR-1' && TOPO.estadoNo('BP1') === 'ENERGIZADO' && TOPO.estadoNo('BP2') === 'ENERGIZADO' },
     ] },
   { id: 'loto', nome: 'Cenário 2 – Isolamento e aterramento do TR-2 (LOTO)',
-    desc: 'Liberar o TR-2 para manutenção: transferir a carga, abrir os DJ de 23,1 kV e 69 kV, abrir as seccionadoras e confirmar a lâmina de terra.',
+    desc: 'Liberar o TR-2 para manutenção: transferir a carga, abrir os DJ de 23,1 kV e 69 kV, abrir as seccionadoras, confirmar a lâmina de terra e delimitar a área (NR-10).',
     passos: [
       { txt: 'Transfira a carga para o TR-1: abra o DG-02 e feche o DG-05.', ok: () => !fe('DG-02') && fe('DG-05') },
       { txt: 'Abra as seccionadoras CHMT-GTR1-R e CHMT-GTR1-L (23,1 kV do TR-2).', ok: () => !fe('CHMT-GTR1-R') && !fe('CHMT-GTR1-L') },
@@ -2061,6 +2066,7 @@ const CENARIOS = [
       { txt: 'Abra a SC-01 (lado barra 69 kV).', ok: () => !fe('SC-01') },
       { txt: 'Abra a SL-01 e confirme a lâmina de terra ATERRADA.', ok: () => !fe('SL-01') && ELEM['SL-01'].terra },
       { txt: 'Confirme o TR-2 desenergizado nos dois lados.', ok: () => TOPO.estadoNo('TR01H') !== 'ENERGIZADO' && TOPO.estadoNo('TR01X') !== 'ENERGIZADO' },
+      { txt: 'Delimite a área (Manobras → Módulo AT TR-2 → 🚧 Isolar área de manutenção) para concluir a liberação NR-10.', ok: () => areasIsoladas.has('TR-2') },
     ] },
   { id: 'trip', nome: 'Cenário 3 – Atuação de proteção (Trip) no TR-2',
     desc: 'Alarme crítico no TR-2 (Buchholz): DJ-01 e DG-02 abrem sozinhos. Isole o trafo defeituoso e recomponha as barras pelo TR-1.',
@@ -2217,12 +2223,247 @@ $('btTermo').addEventListener('click', alternaTermo);
 
 // ---------------------------------------------------------------- laço da Etapa 2 (chamado a cada quadro)
 function animaEtapa2(dt) {
-  atualizaTemperaturas(dt); animaFlash(dt);
+  atualizaTemperaturas(dt); animaFlash(dt); monitoraProximidade(dt);
   tScada += dt;
   if (tScada > 0.5) { tScada = 0; renderScada(); if (termo) aplicaTermo(); }
 }
 
-window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+// ================================================================ ETAPA 4 – SEGURANÇA DO TRABALHO (NR-10)
+// Raios do Anexo II da NR-10 (Tabela 1 – Raios de delimitação de zonas de risco, controlada e livre):
+//   faixa ≥ 60 e < 70 kV → Rr 0,90 m · Rc 1,90 m  (69 kV)    |   faixa ≥ 20 e < 30 kV → Rr 0,56 m · Rc 1,56 m  (23,1 kV)
+// (o roteiro pedia 1,00 / 3,00 m para 69 kV; 1,00 m é o Rr da faixa 70–110 kV – mantida a tabela da norma)
+const NR10 = { AT: { rr: 0.90, rc: 1.90, kv: '69 kV' }, MT: { rr: 0.56, rc: 1.56, kv: '23,1 kV' } };
+const NOS_AT = /^(LINHA|BL_|B69|T1_|TR0[12]H)/;
+const setorNo = (n) => (NOS_AT.test(n) ? 'AT' : 'MT');
+let zonasOn = false;
+const segVivos = [];            // { a: Vector3, b: Vector3, no }
+const grupoZonas = new THREE.Group(); grupoZonas.name = 'Zonas NR-10'; grupoZonas.visible = false; scene.add(grupoZonas);
+const matZona = {
+  risco: new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.13, depthWrite: false }),
+  controlada: new THREE.MeshBasicMaterial({ color: 0xffd400, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide }),
+  segura: new THREE.MeshBasicMaterial({ color: 0x22dd66, transparent: true, opacity: 0.06, depthWrite: false }),
+};
+const zonasPorNo = new Map();    // no → { risco, controlada, segura }
+function eixoDaMalha(m) {        // polilinha aproximada do condutor (pontos extremos + centróides por faixa)
+  const p = m.geometry.attributes.position, n = p.count; if (!n) return [];
+  m.updateMatrixWorld(true);
+  const pts = []; const passo = Math.max(1, Math.floor(n / 400));
+  for (let i = 0; i < n; i += passo) pts.push(new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld));
+  const c = pts.reduce((s, v) => s.add(v), new THREE.Vector3()).divideScalar(pts.length);
+  let A = pts[0]; for (const v of pts) if (v.distanceTo(c) > A.distanceTo(c)) A = v;
+  let B = pts[0]; for (const v of pts) if (v.distanceTo(A) > B.distanceTo(A)) B = v;
+  const L = A.distanceTo(B); if (L < 0.05) return [[c.clone(), c.clone()]];
+  const k = Math.min(8, Math.max(1, Math.round(L / 3))), d = B.clone().sub(A).normalize(), bins = Array.from({ length: k }, () => []);
+  for (const v of pts) { const t = THREE.MathUtils.clamp(v.clone().sub(A).dot(d) / L, 0, 0.9999); bins[Math.floor(t * k)].push(v); }
+  const cent = [A.clone()];
+  for (const b of bins) if (b.length) cent.push(b.reduce((s, v) => s.add(v), new THREE.Vector3()).divideScalar(b.length));
+  cent.push(B.clone());
+  const segs = []; for (let i = 0; i < cent.length - 1; i++) segs.push([cent[i], cent[i + 1]]);
+  return segs;
+}
+function noDeEquip(nome) {       // partes vivas de equipamentos (cabeças de TC/TP/PR, buchas dos trafos)
+  let m;
+  if ((m = nome.match(/^TR-0([13])\.BU-([HX])/))) return (m[1] === '1' ? 'TR01' : 'TR02') + m[2];
+  if ((m = nome.match(/^TC-0?(\d+)$/))) { const n = +m[1]; return n <= 3 ? 'TR01H' : n <= 6 ? 'TR02H' : 'LINHA'; }
+  if ((m = nome.match(/^PR-0?(\d+)$/))) { const n = +m[1]; return n <= 6 ? 'B69' : 'LINHA'; }
+  if (/^TP-01$/.test(nome)) return 'LINHA';
+  if ((m = nome.match(/^TCMT-(AL\d+|GTR[12]|GT2|IB)\./))) return { GTR1: 'G1B', GTR2: 'G2B', GT2: 'GT2B', IB: 'IBB' }[m[1]] || m[1] + 'B';
+  if ((m = nome.match(/^PRMT-(AL\d+)\./))) return m[1];
+  return null;
+}
+function montaZonas() {
+  segVivos.length = 0; grupoZonas.clear(); zonasPorNo.clear();
+  const porNo = new Map(), add = (no, a, b) => { segVivos.push({ a, b, no }); if (!porNo.has(no)) porNo.set(no, []); porNo.get(no).push([a, b]); };
+  for (const c of condutores) for (const m of c.malhas) for (const [a, b] of eixoDaMalha(m)) add(c.no, a, b);
+  for (const e of Object.values(ELEM)) for (const c of e.polos) {      // lâminas e contatos das chaves (dos dois lados)
+    for (const [a, b] of eixoDaMalha(c.lam)) { add(e.a, a, b); if (e.b !== e.a) add(e.b, a.clone(), b.clone()); }
+  }
+  for (const e of Object.values(ELEM)) if (e.tipo === 'DJ' && e.dj3d) {  // polos do DJ: topo do equipamento
+    const bx = new THREE.Box3().setFromObject(e.dj3d.peca), c = bx.getCenter(new THREE.Vector3());
+    const a = new THREE.Vector3(c.x, bx.max.y - 0.3, c.z), b = new THREE.Vector3(c.x, bx.max.y - 1.2, c.z);
+    add(e.a, a, b); add(e.b, a.clone(), b.clone());
+  }
+  for (const peca of pecas) {
+    const no = noDeEquip(peca.userData.info?.nome || ''); if (!no) continue;
+    const bx = new THREE.Box3().setFromObject(peca), c = bx.getCenter(new THREE.Vector3()), topo = new THREE.Vector3(c.x, bx.max.y - 0.15, c.z);
+    add(no, topo, topo.clone().setY(topo.y - 0.3));
+  }
+  for (const [no, segs] of porNo) {
+    const s = NR10[setorNo(no)], geo = { risco: [], controlada: [], segura: [] };
+    for (const [a, b] of segs) {
+      const L = a.distanceTo(b), meio = a.clone().add(b).multiplyScalar(0.5), q = new THREE.Quaternion();
+      if (L > 1e-3) q.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+      for (const [z, r] of [['risco', s.rr], ['controlada', s.rc], ['segura', s.rc]]) {
+        const g = new THREE.CapsuleGeometry(r, Math.max(0.001, L), 3, 10); g.applyQuaternion(q); g.translate(meio.x, meio.y, meio.z);
+        g.deleteAttribute('uv'); geo[z].push(g);
+      }
+    }
+    const grp = {};
+    for (const z of ['risco', 'controlada', 'segura']) {
+      const g = mergeGeometries(geo[z], false); geo[z].forEach((x) => x.dispose());
+      const m = new THREE.Mesh(g, matZona[z]); m.renderOrder = z === 'risco' ? 3 : 2; m.raycast = () => {}; grupoZonas.add(m); grp[z] = m;
+    }
+    zonasPorNo.set(no, grp);
+  }
+}
+function atualizaZonas() {
+  if (!zonasOn) return;
+  for (const [no, g] of zonasPorNo) {
+    const st = TOPO.estadoNo(no), en = st === 'ENERGIZADO' || st === 'CURTO';
+    g.risco.visible = en; g.controlada.visible = en; g.segura.visible = !en;
+  }
+}
+function alternaZonas() {
+  zonasOn = !zonasOn;
+  if (zonasOn && !zonasPorNo.size) montaZonas();
+  grupoZonas.visible = zonasOn; $('btZonas').classList.toggle('ativo', zonasOn); $('legZonas').classList.toggle('oculto', !zonasOn);
+  atualizaZonas();
+  registraEvento(`Visualização das zonas NR-10 ${zonasOn ? 'ATIVADA' : 'desativada'} (69 kV: Rr ${fmt(NR10.AT.rr, 2)} / Rc ${fmt(NR10.AT.rc, 2)} m · 23,1 kV: Rr ${fmt(NR10.MT.rr, 2)} / Rc ${fmt(NR10.MT.rc, 2)} m)`, 'NR-10');
+}
+$('btZonas').addEventListener('click', alternaZonas);
+
+// ---------------------------------------------------------------- distância às partes vivas (modo pedestre)
+const _ab = new THREE.Vector3(), _ap = new THREE.Vector3();
+function distSeg(p, a, b) { _ab.subVectors(b, a); const L2 = _ab.lengthSq(); const t = L2 ? THREE.MathUtils.clamp(_ap.subVectors(p, a).dot(_ab) / L2, 0, 1) : 0; return p.distanceTo(_ap.copy(a).addScaledVector(_ab, t)); }
+function proximidade(p) {        // menor folga (distância − raio) em relação às zonas de partes energizadas
+  if (!segVivos.length) montaZonas();
+  let pior = { folgaR: Infinity, folgaC: Infinity, no: null };
+  for (const s of segVivos) {
+    const st = TOPO.estadoNo(s.no); if (st !== 'ENERGIZADO' && st !== 'CURTO') continue;
+    const z = NR10[setorNo(s.no)], d = distSeg(p, s.a, s.b);
+    if (d - z.rr < pior.folgaR) pior = { ...pior, folgaR: d - z.rr, no: s.no };
+    if (d - z.rc < pior.folgaC) pior.folgaC = d - z.rc, pior.noC = s.no;
+  }
+  return pior;
+}
+function pontosCorpo(cabeca) { return [cabeca.clone(), cabeca.clone().setY(cabeca.y - 0.45), cabeca.clone().setY(cabeca.y + 0.35)]; } // cabeça, ombro, mão erguida
+bloqueioNR10 = (orig, dir, dist) => {             // barreira física: não deixa entrar na zona de risco energizada
+  const novo = new THREE.Vector3(orig.x, baseY ?? orig.y, orig.z).addScaledVector(dir.clone().normalize(), dist + 0.1);
+  for (const p of pontosCorpo(novo)) if (proximidade(p).folgaR < 0) { avisoRisco(); return true; }
+  return false;
+};
+let estadoProx = 'livre', tProx = 0, ultimoAvisoRisco = 0;
+function avisoRisco() {
+  const agora = performance.now(); if (agora - ultimoAvisoRisco < 2500) return; ultimoAvisoRisco = agora;
+  alerta('PERIGO FATAL NR-10: Invasão da Zona de Risco energizada! Arco elétrico / Choque de alta tensão.', 'erro');
+  try { listener.context.resume(); const s = new THREE.Audio(listener); s.setBuffer(SONS.alarmeNR || (SONS.alarmeNR = bufferDe(1.0, (d, sr) => { for (let i = 0; i < d.length; i++) { const t = i / sr; d[i] = Math.sign(Math.sin(2 * Math.PI * (1400 + 500 * Math.sin(2 * Math.PI * 6 * t)) * t)) * 0.5 * (t % 0.25 < 0.2 ? 1 : 0); } })));
+    s.setVolume(0.45); s.play(); } catch (e) { /* sem áudio */ }
+  registraEvento('INVASÃO DA ZONA DE RISCO (pedestre) – avanço bloqueado', 'NR-10');
+}
+function monitoraProximidade(dt) {
+  if (modo !== 'caminhada') { estadoProx = 'livre'; return; }
+  tProx += dt; if (tProx < 0.2) return; tProx = 0;
+  let pior = { folgaR: Infinity, folgaC: Infinity };
+  for (const p of pontosCorpo(camera.position)) { const r = proximidade(p); if (r.folgaR < pior.folgaR) pior.folgaR = r.folgaR; if (r.folgaC < pior.folgaC) { pior.folgaC = r.folgaC; pior.noC = r.noC; } }
+  const novo = pior.folgaR < 0 ? 'risco' : pior.folgaC < 0 ? 'controlada' : 'livre';
+  if (novo !== estadoProx) {
+    if (novo === 'controlada') {
+      const kv = NR10[setorNo(pior.noC)].kv;
+      alerta(`ATENÇÃO NR-10: Você entrou na Zona Controlada (${kv}). Acesso restrito a profissionais autorizados.`, 'aviso');
+      registraEvento(`Entrada na Zona Controlada ${kv} (${nomeNo(pior.noC)})`, 'NR-10');
+    } else if (novo === 'risco') avisoRisco();
+    estadoProx = novo;
+  }
+}
+
+// ---------------------------------------------------------------- isolamento e sinalização da área de manutenção (TR)
+const areasIsoladas = new Map();     // tr → Group
+function texZebra() {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 16; const g = c.getContext('2d');
+  for (let i = -16; i < 144; i += 16) { g.fillStyle = (i / 16) % 2 ? '#111' : '#ffd400'; g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 16, 0); g.lineTo(i + 8, 16); g.lineTo(i - 8, 16); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function texPlaca() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 320; const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 512, 320); g.fillStyle = '#e01b1b'; g.fillRect(0, 0, 512, 80);
+  g.fillStyle = '#fff'; g.font = 'bold 52px Arial'; g.textAlign = 'center'; g.fillText('ATENÇÃO', 256, 60);
+  g.fillStyle = '#111'; g.font = 'bold 34px Arial'; g.fillText('ÁREA ISOLADA E ATERRADA', 256, 140);
+  g.fillText('MANUTENÇÃO AUTORIZADA', 256, 190); g.font = '24px Arial'; g.fillText('NR-10 · Não remover a sinalização', 256, 250);
+  g.strokeStyle = '#e01b1b'; g.lineWidth = 10; g.strokeRect(5, 5, 502, 310);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const condicaoLiberacao = {
+  'TR-2': () => TOPO.estadoNo('TR01H') !== 'ENERGIZADO' && TOPO.estadoNo('TR01X') !== 'ENERGIZADO' && !fe('DJ-01') && !fe('SL-01') && ELEM['SL-01'].terra && !fe('DG-02') && !fe('CHMT-GTR1-R') && !fe('CHMT-GTR1-L') && !fe('SC-02') && !fe('CHT-GTR1'),
+  'TR-1': () => TOPO.estadoNo('TR02H') !== 'ENERGIZADO' && TOPO.estadoNo('TR02X') !== 'ENERGIZADO' && !fe('SC-03') && !fe('DG-05') && !fe('CHMT-GTR2-R') && !fe('CHMT-GTR2-L') && !fe('CHT-GTR2'),
+};
+function isolaArea(tr) {
+  if (areasIsoladas.has(tr)) { scene.remove(areasIsoladas.get(tr)); areasIsoladas.delete(tr); registraEvento(`${tr}: delimitação da área de manutenção RETIRADA`, 'NR-10'); verificaCenario(); renderPainel(); return; }
+  if (!condicaoLiberacao[tr]()) {
+    alerta(`NR-10: o ${tr} ainda não está isolado e aterrado (abra DJ, seccionadoras e by-pass dos dois lados${tr === 'TR-2' ? ' e confirme a lâmina de terra da SL-01' : ''}).`, 'aviso'); bip(); return;
+  }
+  const t = TRAFOS.find((x) => x.id === tr), bx = new THREE.Box3();
+  for (const peca of pecas) if (t.re.test(peca.userData.info?.nome || '')) bx.union(new THREE.Box3().setFromObject(peca));
+  bx.expandByVector(new THREE.Vector3(1.6, 0, 1.6));
+  const y0 = (pontoNoChao((bx.min.x + bx.max.x) / 2, (bx.min.z + bx.max.z) / 2) ?? bx.min.y) + 0.0;
+  const g = new THREE.Group(); g.name = `Área isolada ${tr}`;
+  const cantos = [[bx.min.x, bx.min.z], [bx.max.x, bx.min.z], [bx.max.x, bx.max.z], [bx.min.x, bx.max.z]];
+  const matCone = new THREE.MeshStandardMaterial({ color: 0xff6a00, roughness: 0.6 }), matFaixa = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, emissive: 0x333333 });
+  const matPed = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5 }), zeb = texZebra();
+  const cone = (x, z) => { const c = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.7, 14), matCone); c.position.set(x, y0 + 0.35, z);
+    const f = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.105, 0.12, 14), matFaixa); f.position.set(x, y0 + 0.4, z);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.03, 0.38), matCone); b.position.set(x, y0 + 0.015, z); g.add(c, f, b); };
+  const pedestal = (x, z) => { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.95, 8), matPed); p.position.set(x, y0 + 0.5, z);
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.06, 16), matPed); b.position.set(x, y0 + 0.03, z); g.add(p, b); };
+  for (let i = 0; i < 4; i++) {
+    const [x0, z0] = cantos[i], [x1, z1] = cantos[(i + 1) % 4], L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L / 2));
+    for (let k = 0; k < n; k++) { const t2 = k / n; pedestal(x0 + (x1 - x0) * t2, z0 + (z1 - z0) * t2); }
+    for (let k = 0; k < n; k++) { const t2 = (k + 0.5) / n; cone(x0 + (x1 - x0) * t2 + (z1 - z0) / L * 0.35, z0 + (z1 - z0) * t2 - (x1 - x0) / L * 0.35); }
+    const tz = zeb.clone(); tz.repeat.set(L / 0.5, 1); tz.needsUpdate = true;
+    const fita = new THREE.Mesh(new THREE.PlaneGeometry(L, 0.07), new THREE.MeshBasicMaterial({ map: tz, side: THREE.DoubleSide }));
+    fita.position.set((x0 + x1) / 2, y0 + 0.9, (z0 + z1) / 2); fita.rotation.y = -Math.atan2(z1 - z0, x1 - x0); g.add(fita);
+  }
+  const placa = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.5), new THREE.MeshStandardMaterial({ map: texPlaca(), side: THREE.DoubleSide, roughness: 0.5 }));
+  const [px, pz] = [(bx.min.x + bx.max.x) / 2, bx.max.z + 0.4];
+  placa.position.set(px, y0 + 1.35, pz); g.add(placa);
+  const haste = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 8), matPed); haste.position.set(px, y0 + 0.55, pz - 0.02); g.add(haste);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.raycast = () => {}; } });
+  scene.add(g); areasIsoladas.set(tr, g);
+  registraEvento(`${tr}: área ISOLADA E ATERRADA – delimitação física instalada (cones, fita zebrada e placa). Manutenção autorizada.`, 'NR-10');
+  alerta(`✔ ${tr}: área isolada e sinalizada – manutenção autorizada (NR-10).`, 'info'); tocaOk();
+  verificaCenario(); renderPainel();
+}
+function confereAreas() {           // se o trafo for reenergizado, a liberação perde a validade
+  for (const [tr] of [...areasIsoladas]) if (!condicaoLiberacao[tr]()) {
+    scene.remove(areasIsoladas.get(tr)); areasIsoladas.delete(tr);
+    registraEvento(`${tr}: condição de isolamento desfeita – delimitação retirada e liberação CANCELADA`, 'NR-10'); alerta(`NR-10: a liberação do ${tr} foi cancelada (equipamento não está mais isolado/aterrado).`, 'aviso');
+  }
+}
+
+// ---------------------------------------------------------------- relatório operativo e de segurança
+const inicioSessao = new Date();
+window.exportaRelatorio = function () {
+  const agora = new Date(), L = [];
+  const lin = (t = '') => L.push(t), sep = () => lin('-'.repeat(96));
+  const cont = (tipo) => eventos.filter((e) => e.tipo === tipo).length;
+  lin('SE CERRO LARGO 69 / 23,1 kV – RELATÓRIO OPERATIVO E DE SEGURANÇA (SIMULADOR 3D)'); sep();
+  lin(`Gerado em: ${agora.toLocaleString('pt-BR')}`); lin(`Início da sessão: ${inicioSessao.toLocaleString('pt-BR')}   Duração: ${Math.round((agora - inicioSessao) / 60000)} min`);
+  lin('Fonte da topologia: 69 kV conforme modelo BIM; 23,1 kV conforme unifilar CLA-EL-086 rev00. Valores de telemetria SIMULADOS.');
+  lin(`Zonas NR-10 (Anexo II): 69 kV Rr ${fmt(NR10.AT.rr, 2)} m / Rc ${fmt(NR10.AT.rc, 2)} m · 23,1 kV Rr ${fmt(NR10.MT.rr, 2)} m / Rc ${fmt(NR10.MT.rc, 2)} m`);
+  sep(); lin('RESUMO');
+  lin(`Manobras: ${cont('MANOBRA')}   Bloqueios por intertravamento: ${cont('BLOQUEIO')}   Atuações de proteção: ${cont('PROTEÇÃO')}   Alarmes: ${cont('ALARME')}`);
+  lin(`Eventos NR-10: ${cont('NR-10')}   Eventos de cenário: ${cont('CENÁRIO')}`);
+  lin(`Cenário ativo: ${cenarioAtivo ? `${cenarioAtivo.nome} – passo ${Math.min(passoAtual + 1, cenarioAtivo.passos.length)}/${cenarioAtivo.passos.length}${passoAtual >= cenarioAtivo.passos.length ? ' (CONCLUÍDO)' : ''}` : 'nenhum'}`);
+  lin(`Áreas isoladas para manutenção: ${[...areasIsoladas.keys()].join(', ') || 'nenhuma'}`);
+  lin(`Defeitos ativos: ${[...defeitos].map(([n, d]) => `${nomeNo(n)} (${d})`).join('; ') || 'nenhum'}`);
+  sep(); lin('ESTADO FINAL DOS TRANSFORMADORES');
+  for (const [k, t] of Object.entries(tele.tr)) lin(`${k}: ${t.en ? 'LIGADO (ENERGIZADO)' : 'DESLIGADO (DESENERGIZADO)'} · ${fmt(t.S, 2)} MVA · 69 kV ${fmt(t.I69)} A · 23,1 kV ${fmt(t.I23)} A · óleo ${fmt(t.T, 1)} °C · ventilação ${t.vent ? 'ligada' : 'desligada'}`);
+  sep(); lin('ESTADO FINAL DOS EQUIPAMENTOS');
+  lin('Equipamento'.padEnd(14) + 'Tipo'.padEnd(20) + 'Vão'.padEnd(34) + 'Posição'.padEnd(26) + 'Condição elétrica');
+  for (const e of Object.values(ELEM)) { const t = textoEtiqueta(e), v = VAOS.find((x) => x.id === e.vao);
+    lin(e.id.padEnd(14) + (TIPO_TXT[e.tipo] || e.tipo).padEnd(20) + (v ? v.nome : e.vao).slice(0, 32).padEnd(34) + t.pos.padEnd(26) + t.en); }
+  sep(); lin('TRECHOS (BARRAMENTOS E CONDUTORES)');
+  for (const n of [...TOPO.nos].sort()) lin(nomeNo(n).padEnd(56) + TOPO.estadoNo(n));
+  sep(); lin('REGISTRO CRONOLÓGICO DE EVENTOS (SOE)');
+  for (const e of eventos) lin(`[${e.h}] ${e.tipo.padEnd(10)} ${e.txt}`);
+  sep(); lin('Simulador de treinamento – não substitui procedimentos operativos, ordens de manobra nem a análise de risco da concessionária.');
+  const blob = new Blob(['﻿' + L.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `Relatorio_SE_Cerro_Largo_${agora.toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  registraEvento('Relatório operativo e de segurança exportado', 'SISTEMA');
+};
+
+window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 

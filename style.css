@@ -187,3 +187,9 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
 .alertaOp.info { border-color: #4cc3ff !important; box-shadow: 0 0 18px rgba(76,195,255,.4); }
 .chip.fech { box-shadow: 0 0 6px rgba(224,72,72,.6); } .chip.abe { box-shadow: 0 0 6px rgba(52,193,90,.55); }
 .etq { background: rgba(15,23,34,.72); backdrop-filter: blur(4px); }
+
+/* ---------- Etapa 4: NR-10 ---------- */
+#legZonas { position: fixed; right: 12px; top: 64px; z-index: 17; background: rgba(15,23,34,.78); border: 1px solid rgba(255,255,255,.14);
+  backdrop-filter: blur(10px); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #e8edf2; display: flex; flex-direction: column; gap: 4px; }
+#legZonas .q { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
+#legZonas .q.r { background: rgba(255,42,26,.7); } #legZonas .q.c { background: rgba(255,212,0,.6); } #legZonas .q.s { background: rgba(34,221,102,.6); }
