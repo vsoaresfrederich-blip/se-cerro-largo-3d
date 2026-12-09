@@ -226,9 +226,9 @@ svg.unifilar g.eq.mov { animation: piscaSvg .5s infinite; } @keyframes piscaSvg 
 
 /* SCADA móvel e redimensionável + números operativos */
 #painelScada { resize: both; overflow: hidden; min-width: 420px; min-height: 120px; }
-#painelScada header { cursor: move; user-select: none; touch-action: none; }
+#painelScada header { cursor: move; user-select: none; touch-action: none; }  /* ver também .alcaMovel */
 #painelScada header button { cursor: pointer; }
-#painelScada.arrastando { opacity: .92; box-shadow: 0 14px 44px rgba(0,0,0,.65), 0 0 0 1px #4cc3ff; }
+.movel.arrastando, #painelScada.arrastando { opacity: .92; box-shadow: 0 14px 44px rgba(0,0,0,.65), 0 0 0 1px #4cc3ff; }
 #painelScada #corpoScada { flex: 1; }
 svg.unifilar .cod { fill: #7fdcff; font-size: 8.6px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
 svg.unifilar .cod.terra { fill: #ffd84d; }
@@ -266,3 +266,14 @@ svg.unifilar .cod.terra { fill: #ffd84d; }
 #hudDesemp:empty { display: none; }
 #hudDesemp.alerta { color: #ffcf6b; border-color: rgba(255,190,80,.45); cursor: help; }
 #menu .qual { flex-wrap: wrap; }
+
+/* todas as guias móveis e redimensionáveis (como o SCADA) */
+.movel { resize: both; min-width: 220px; min-height: 70px; }
+.movel:not(#painelScada) { overflow: auto; }
+.alcaMovel { cursor: move; user-select: none; touch-action: none; }
+.alcaMovel button, .alcaMovel select, .alcaMovel input { cursor: pointer; }
+.alcaMovel .grip { opacity: .55; margin-right: 7px; font-weight: 400; }
+.painel header.alcaMovel, #painelClima header.alcaMovel { justify-content: flex-start; }
+.painel header.alcaMovel > .fechar, #painelClima header.alcaMovel > .fechar { margin-left: auto; }
+#painelNoite > b.alcaMovel, #legTermo > b.alcaMovel, #legZonas > b.alcaMovel { display: block; }
+#painelNoite.movel { max-width: none; }

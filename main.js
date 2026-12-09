@@ -2119,27 +2119,51 @@ $('painelScada').addEventListener('click', (ev) => {
   const g = ev.target.closest('g.eq'); if (g) { selecionaVao(ELEM[g.dataset.id].vao, false); operar(g.dataset.id, 'alternar'); }
 });
 // janela do SCADA móvel: arraste pela barra de título (duplo clique volta à posição padrão); posição guardada no navegador
-(() => {
-  const p = $('painelScada'), hd = p.querySelector('header');
-  const aplica = (x, y) => {
-    const w = p.offsetWidth, h = p.offsetHeight;
-    x = THREE.MathUtils.clamp(x, 0, Math.max(0, innerWidth - Math.min(w, 120))); y = THREE.MathUtils.clamp(y, 0, Math.max(0, innerHeight - 40));
-    p.style.left = x + 'px'; p.style.top = y + 'px'; p.style.right = 'auto'; p.style.bottom = 'auto';
+// ---------------------------------------------------------------- painéis móveis e redimensionáveis (todas as guias, como o SCADA)
+// Arraste pelo cabeçalho · canto inferior direito aumenta/diminui · duplo clique no cabeçalho volta ao lugar e tamanho padrão.
+// Posição e tamanho ficam salvos (localStorage) por painel.
+const PAINEIS_MOVEIS = [];
+function trazParaFrente(p) { PAINEIS_MOVEIS.forEach((q) => { q.style.zIndex = q === p ? '40' : ''; }); }
+function tornaMovel(p, alca) {
+  if (!p || !alca) return;
+  const chave = 'painel_' + p.id;
+  PAINEIS_MOVEIS.push(p); p.classList.add('movel'); alca.classList.add('alcaMovel');
+  if (!alca.querySelector('.grip')) { const g = document.createElement('span'); g.className = 'grip'; g.textContent = '⠿'; alca.prepend(g); }
+  alca.title = 'Arraste para mover · canto inferior direito: aumentar/diminuir · duplo clique: posição padrão';
+  const estilo = (x, y, w, h) => Object.assign(p.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px', right: 'auto', bottom: 'auto', transform: 'none', maxHeight: 'none' });
+  const fixa = () => { if (p.dataset.solto) return; const r = p.getBoundingClientRect(); if (!r.width) return; estilo(r.left, r.top, r.width, r.height); p.dataset.solto = '1'; };
+  const posiciona = (x, y) => {
+    const w = p.offsetWidth;
+    p.style.left = THREE.MathUtils.clamp(x, Math.min(0, 120 - w), Math.max(0, innerWidth - 120)) + 'px';
+    p.style.top = THREE.MathUtils.clamp(y, 0, Math.max(0, innerHeight - 40)) + 'px';
   };
-  const salvo = JSON.parse(localStorageSeguro('scadaPos') || 'null');
-  if (salvo) requestAnimationFrame(() => aplica(salvo.x, salvo.y));
+  const salva = () => { if (!p.dataset.solto) return; const r = p.getBoundingClientRect(); if (!r.width) return; localStorageSeguro(chave, JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height })); };
+  try { const sv = JSON.parse(localStorageSeguro(chave) || 'null'); if (sv && sv.w > 50) { estilo(sv.x, sv.y, sv.w, sv.h); p.dataset.solto = '1'; requestAnimationFrame(() => posiciona(sv.x, sv.y)); } } catch {}
+  p.addEventListener('pointerdown', (ev) => {
+    trazParaFrente(p);
+    const r = p.getBoundingClientRect();
+    if (ev.clientX > r.right - 20 && ev.clientY > r.bottom - 20) fixa();     // pegou a alça de redimensionar
+  }, true);
   let arr = null;
-  hd.addEventListener('pointerdown', (ev) => {
-    if (ev.target.closest('button')) return;
-    const r = p.getBoundingClientRect(); arr = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
-    hd.setPointerCapture(ev.pointerId); p.classList.add('arrastando'); ev.preventDefault();
+  alca.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('button, select, input')) return;
+    fixa(); const r = p.getBoundingClientRect(); arr = { dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+    alca.setPointerCapture(ev.pointerId); p.classList.add('arrastando'); ev.preventDefault();
   });
-  hd.addEventListener('pointermove', (ev) => { if (arr) aplica(ev.clientX - arr.dx, ev.clientY - arr.dy); });
-  const solta = () => { if (!arr) return; arr = null; p.classList.remove('arrastando'); const r = p.getBoundingClientRect(); localStorageSeguro('scadaPos', JSON.stringify({ x: r.left, y: r.top })); };
-  hd.addEventListener('pointerup', solta); hd.addEventListener('pointercancel', solta);
-  hd.addEventListener('dblclick', (ev) => { if (ev.target.closest('button')) return; p.style.left = p.style.top = p.style.right = p.style.bottom = ''; localStorageSeguro('scadaPos', 'null'); });
-  addEventListener('resize', () => { const r = p.getBoundingClientRect(); if (p.style.left) aplica(r.left, r.top); });
-})();
+  alca.addEventListener('pointermove', (ev) => { if (arr) posiciona(ev.clientX - arr.dx, ev.clientY - arr.dy); });
+  const solta = () => { if (!arr) return; arr = null; p.classList.remove('arrastando'); salva(); };
+  alca.addEventListener('pointerup', solta); alca.addEventListener('pointercancel', solta);
+  alca.addEventListener('dblclick', (ev) => {
+    if (ev.target.closest('button, select, input')) return;
+    for (const k of ['left', 'top', 'width', 'height', 'right', 'bottom', 'transform', 'maxHeight']) p.style[k] = '';
+    delete p.dataset.solto; localStorageSeguro(chave, 'null');
+  });
+  let tz = 0; new ResizeObserver(() => { clearTimeout(tz); tz = setTimeout(salva, 300); }).observe(p);
+  addEventListener('resize', () => { if (p.dataset.solto) { const r = p.getBoundingClientRect(); posiciona(r.left, r.top); } });
+}
+for (const id of ['painelCamadas', 'painelProps', 'painelManobra', 'painelScada', 'painelCenarios', 'painelClima'])
+  tornaMovel($(id), $(id)?.querySelector('header'));
+for (const id of ['painelNoite', 'legTermo', 'legZonas']) tornaMovel($(id), $(id)?.querySelector(':scope > b'));
 $('btScada').addEventListener('click', () => { const on = !$('painelScada').classList.toggle('oculto'); $('btScada').classList.toggle('ativo', on); renderScada(); });
 let tScada = 0;
 
