@@ -117,7 +117,10 @@ scene.environment = pmrem.fromScene(sky).texture;            // reflexos do hori
 scene.environmentIntensity = 0.85;
 // iluminação de ambiente por foto de céu real (HDRI quarry_01 – Poly Haven, CC0); a cúpula continua sendo o céu visível
 function carregaAmbienteHDRI() {
-  new RGBELoader().load(`${BASE}textures/ceu_quarry_1k.hdr`, (hdr) => {
+  new RGBELoader().setDataType(THREE.FloatType).load(`${BASE}textures/ceu_quarry_1k.hdr`, (hdr) => {
+    // o disco do sol da foto (até ~170.000) duplicaria o sol da cena e "estouraria" metais e porcelanas: limita a 24
+    const d = hdr.image.data; for (let i = 0; i < d.length; i++) if (d[i] > 24) d[i] = 24;
+    hdr.needsUpdate = true;
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     const env = pmrem.fromEquirectangular(hdr).texture; hdr.dispose();
     scene.environment = env; scene.environmentIntensity = 0.55;
@@ -145,8 +148,8 @@ composer.addPass(new ShaderPass({ uniforms: { tDiffuse: { value: null } },
   fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
     void main(){ vec4 c = texture2D(tDiffuse, vUv); vec3 r = c.rgb;
       if (!(r.r == r.r) || !(r.g == r.g) || !(r.b == r.b)) r = vec3(0.0);
-      gl_FragColor = vec4(clamp(r, 0.0, 48.0), c.a); }` }));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.3, 0.85);
+      gl_FragColor = vec4(clamp(r, 0.0, 12.0), c.a); }` }));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.45, 0.3, 2.2);   // limiar 2,2: só lâmpadas, LEDs e arcos brilham (superfícies ao sol não "estouram")
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -864,7 +867,7 @@ async function montaLuzes() {
   try { const r = await fetch(urlDe('models/luzes.json'), { cache: 'no-store' }); dadosLuz = await r.json(); } catch { dadosLuz = null; }
   if (!dadosLuz) { status('luzes.json não encontrado'); return; }
   luzesNoite = new THREE.Group(); luzesNoite.name = 'Projetores (modo noite)';
-  const brilho = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
+  const brilho = new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 7.6, 6.6) });   // lente acesa (HDR → bloom)
   const geoLente = new THREE.SphereGeometry(0.12, 12, 8);
   const ang = Math.PI / 6;                                   // meio ângulo do facho (60°)
   const sr = 2 * Math.PI * (1 - Math.cos(ang));
@@ -1255,7 +1258,7 @@ function pegaArco(i) {
   if (!poolArco[i]) {
     const N = 14, mk = (cor, op) => new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3)),
       new THREE.LineBasicMaterial({ color: cor, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false }));
-    const a = { l1: mk(0xf2f6ff, 1), l2: mk(0x8fb0ff, 0.8), sp: new THREE.Sprite(new THREE.SpriteMaterial({ map: texBrilho, color: 0xc8d8ff, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })) };
+    const a = { l1: mk(new THREE.Color(6, 6.2, 7), 1), l2: mk(new THREE.Color(2.6, 3.4, 6), 0.8), sp: new THREE.Sprite(new THREE.SpriteMaterial({ map: texBrilho, color: new THREE.Color(3, 3.4, 4.2), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })) };
     a.l1.frustumCulled = a.l2.frustumCulled = false;
     grupoArcos.add(a.l1, a.l2, a.sp); poolArco[i] = a;
   }
@@ -3558,7 +3561,7 @@ async function takeOrdemManobra(e, acao) {
   OP.pose = 'prancheta';
   const frente = new THREE.Vector3(Math.sin(OP.grupo.rotation.y), 0, Math.cos(OP.grupo.rotation.y)), dir = new THREE.Vector3(frente.z, 0, -frente.x);
   const olhar = pe.clone().add(new THREE.Vector3(0, 1.3, 0)).addScaledVector(frente, 0.25);
-  const c0 = pe.clone().add(new THREE.Vector3(0, 1.55, 0)).addScaledVector(frente, 2.1).addScaledVector(dir, 1.1);    // frente-lateral
+  const c0 = posLivreTake(olhar, frente, dir);                                                                          // frente-lateral, sem obstáculo
   const c1 = pe.clone().add(new THREE.Vector3(0, 2.25, 0)).addScaledVector(frente, -0.05).addScaledVector(dir, -0.6);   // por cima do ombro esquerdo (lê a folha)
   const ol1 = pe.clone().add(new THREE.Vector3(0, 1.25, 0)).addScaledVector(frente, 0.36).addScaledVector(dir, -0.05);
   $('cenaOM').classList.remove('oculto'); $('cenaOM').querySelector('.leg').textContent = `${om.num} · conferindo a Ordem de Manobra – ${om.id}`;
@@ -3579,6 +3582,18 @@ async function takeOrdemManobra(e, acao) {
   desenhaFolhaOM(om, 3);
   $('cenaOM').classList.add('oculto');
   return { om, volta: () => { camera.position.copy(salvaPos); camera.quaternion.copy(salvaQ); } };
+}
+// escolhe a posição de câmera do take com visão livre até o operador (testa vários ângulos ao redor dele)
+const rayTake = new THREE.Raycaster(); rayTake.layers.enableAll();
+function posLivreTake(olhar, frente, dir) {
+  const cand = [[2.1, 1.1], [2.1, -1.1], [1.2, 2.0], [1.2, -2.0], [0.2, 2.4], [0.2, -2.4], [2.6, 0.3], [-1.2, 2.0], [-1.2, -2.0], [1.4, 0.7]];
+  const alvos = objetos.filter((o) => o.isMesh && o.visible);
+  for (const [f, l] of cand) {
+    const p = olhar.clone().add(new THREE.Vector3(0, 0.25, 0)).addScaledVector(frente, f).addScaledVector(dir, l);
+    const v = p.clone().sub(olhar), dist = v.length(); rayTake.set(olhar, v.normalize()); rayTake.far = dist + 0.3;
+    if (!rayTake.intersectObjects(alvos, false).length) return p;
+  }
+  return olhar.clone().add(new THREE.Vector3(0, 0.25, 0)).addScaledVector(frente, 1.4).addScaledVector(dir, 0.7);
 }
 // ---- alerta de segurança (checklist obrigatório)
 function alertaSeguranca(e, acao, om) {
@@ -3635,7 +3650,7 @@ addEventListener('keydown', (ev) => { if (ev.code === 'KeyE' && modo === 'caminh
 function preparaOperador() { if (!OP.grupo) { criaOperador(); criaBracosFP(); desenhaFolhaOM({ num: 'OM-CLA-2026/—', id: '—', vao: '—', passos: ['Aguardando a próxima manobra'] }); } posicionaOperadorInicial(); }
 function animaEtapa9(dt) { if (!OP.grupo) return; atualizaOperadorPe(); animaOperador(dt); atualizaPromptOp(dt); }
 
-window.__se = { OP, posicionaOperadorInicial, iniciaManobraCampo, takeOrdemManobra, alertaSeguranca, equipamentoPerto, aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+window.__se = { OP, posicionaOperadorInicial, testePedestre(x, y, z, ry) { modo = 'caminhada'; orbit.enabled = false; atualizaUIModo(); camera.position.set(x, y + OLHO, z); camera.lookAt(x + Math.sin(ry) * 4, y + 1.45, z + Math.cos(ry) * 4); }, iniciaManobraCampo, takeOrdemManobra, alertaSeguranca, equipamentoPerto, aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -3660,7 +3675,7 @@ function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
   animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaEtapa9(dt); animaMenu(dt); contaFps(dt);
-  if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
+  if (modo === 'caminhada') { if (walk.isLocked && !emCena) atualizaCaminhada(dt); } else if (!emCena) orbit.update();   // durante o take a câmera é da cena
   atualizaSombra();
   if (!Q.composer) renderer.render(scene, camera); else composer.render();
   css2d.render(scene, camera);
