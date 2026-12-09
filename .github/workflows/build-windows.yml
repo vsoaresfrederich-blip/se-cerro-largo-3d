@@ -47,6 +47,12 @@ jobs:
       - name: Instalar Tauri CLI v2
         run: npm install -g @tauri-apps/cli@^2
 
+      - name: Numerar a versao do aplicativo (1.0.N)
+        shell: pwsh
+        run: |
+          $f = 'src-tauri/tauri.conf.json'
+          (Get-Content $f -Raw) -replace '"version":\s*"[^"]*"', '"version": "1.0.${{ github.run_number }}"' | Set-Content $f -Encoding utf8NoBOM
+
       - name: Compilar Instalador Windows (.exe e .msi)
         working-directory: src-tauri
         run: tauri build
