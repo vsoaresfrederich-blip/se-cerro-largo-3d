@@ -259,3 +259,10 @@ svg.unifilar .cod.terra { fill: #ffd84d; }
 #appCtl button:hover { border-color: #4cc3ff; }
 #btAppSair:hover { border-color: #ff6b6b !important; background: rgba(150,20,20,.6); }
 #topo { z-index: 55; }
+
+/* indicador de desempenho (FPS · perfil · placa de vídeo) */
+#hudDesemp { background: rgba(15,23,34,.7); border: 1px solid rgba(255,255,255,.1); color: #9fb0c2; border-radius: 8px; padding: 6px 10px;
+  font: 12px/1.2 ui-monospace, Consolas, monospace; pointer-events: auto; white-space: nowrap; }
+#hudDesemp:empty { display: none; }
+#hudDesemp.alerta { color: #ffcf6b; border-color: rgba(255,190,80,.45); cursor: help; }
+#menu .qual { flex-wrap: wrap; }

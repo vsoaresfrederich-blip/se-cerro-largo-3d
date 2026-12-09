@@ -20,7 +20,7 @@
 
   <div id="topo">
     <div class="titulo"><b>SE Cerro Largo 69 kV</b><span id="origem">carregando…</span></div>
-    <div class="dir"><div id="status"></div><div id="appCtl"><button id="btAppTela" title="Tela cheia (F11)">⛶ Tela cheia</button><button id="btAppSair" class="oculto" title="Fechar o aplicativo">⏻ Sair</button></div></div>
+    <div class="dir"><div id="status"></div><div id="hudDesemp"></div><div id="appCtl"><button id="btAppTela" title="Tela cheia (F11)">⛶ Tela cheia</button><button id="btAppSair" class="oculto" title="Fechar o aplicativo">⏻ Sair</button></div></div>
   </div>
 
   <div id="carregando"><div class="barra"><div id="progresso"></div></div><span id="msgCarga">Carregando modelo…</span></div>
@@ -86,7 +86,7 @@
         <div class="cartao" data-modo="nr10"><span class="ic">🦺</span><b>SEGURANÇA NR-10 &amp; PEDESTRE</b><small>Primeira pessoa no pátio com as zonas de risco (0,90 m / 0,56 m) e controlada (1,90 m / 1,56 m) da NR-10 visíveis.</small><i>SELECIONADO</i></div>
       </div>
       <div class="rodape">
-        <div class="qual"><span>Desempenho:</span><button data-qual="aaa" class="ativo">Padrão AAA</button><button data-qual="leve">Modo Leve</button></div>
+        <div class="qual"><span>Qualidade:</span><button data-qual="auto" class="ativo" title="Escolhe pelo tipo de placa de vídeo">Automática</button><button data-qual="baixo">Baixa</button><button data-qual="medio">Média</button><button data-qual="alto">Alta</button><button data-qual="ultra">Ultra</button></div>
         <button id="btMusica">♫ Música menu: Ligada</button>
         <button id="btIniciar" disabled>Carregando modelo…</button>
       </div>
@@ -129,7 +129,7 @@
     <button id="btClima" title="Chuva e drenagem: clima, canaletas, bacias de contenção e SAO"><span class="ic">🌧</span><span>Chuva</span></button>
     <button id="btZonas" title="Zonas NR-10 (Anexo II): risco (vermelho) e controlada (amarelo) em volta das partes energizadas"><span class="ic">🦺</span><span>Zona NR-10</span></button>
     <button id="btMenu" title="Voltar à tela inicial"><span class="ic">🏠</span><span>Menu</span></button>
-    <button id="btLeve" title="Modo leve: menos sombras e efeitos, para computadores mais fracos"><span class="ic">🪶</span><span>Leve</span></button>
+    <button id="btLeve" title="Qualidade gráfica: clique para alternar Baixo → Médio → Alto → Ultra"><span class="ic">⚙</span><span>Alto</span></button>
     <button id="btTela" title="Tela cheia"><span class="ic">⛶</span><span>Tela</span></button>
   </nav>
 

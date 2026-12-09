@@ -28,5 +28,5 @@ Observacoes
   enviar o arquivo no GitHub).
 - Botao "Noite": liga os 44 projetores do projeto de iluminacao (CLA-EM-017 / MC-016); com o Audio ligado,
   a noite tem so os passos, o zumbido dos equipamentos e uma coruja ao fundo (sem vento).
-- Creditos de texturas/sons: Poly Haven (CC0), vento dominio publico, passos CC BY 4.0 (Gravity Sound),
+- Creditos de texturas/sons: Poly Haven (CC0; HDRI de ambiente quarry_01), vento dominio publico, passos CC BY 4.0 (Gravity Sound),
   zumbido CC BY-SA 3.0.

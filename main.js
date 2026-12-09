@@ -16,6 +16,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -114,10 +115,30 @@ scene.add(sky);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(sky).texture;            // reflexos do horizonte no aço, alumínio e buchas
 scene.environmentIntensity = 0.85;
+// iluminação de ambiente por foto de céu real (HDRI quarry_01 – Poly Haven, CC0); a cúpula continua sendo o céu visível
+function carregaAmbienteHDRI() {
+  new RGBELoader().load(`${BASE}textures/ceu_quarry_1k.hdr`, (hdr) => {
+    hdr.mapping = THREE.EquirectangularReflectionMapping;
+    const env = pmrem.fromEquirectangular(hdr).texture; hdr.dispose();
+    scene.environment = env; scene.environmentIntensity = 0.55;
+    scene.environmentRotation.y = THREE.MathUtils.degToRad(196);   // gira o HDRI p/ o sol da foto coincidir com o sol da cena (OSO, 15°)
+    if (salvoDia) salvoDia.env = 0.55;
+    marcaSombra();
+  }, undefined, () => console.warn('HDRI de ambiente indisponível – mantido o céu procedural'));
+}
 
 // pós-processamento: bloom seletivo (só pontos de alta emissividade) + saída ACES
-const composer = new EffectComposer(renderer);
+// alvo de renderização com MSAA (antisserrilhado real também no pós-processamento; o "antialias" do canvas só vale sem composer)
+const rtMSAA = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rtMSAA);
 composer.addPass(new RenderPass(scene, camera));
+// oclusão ambiente (GTAO): sombreado de contato entre peças, fundações e cantos – só nos perfis Alto/Ultra
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+gtao.enabled = false;
+gtao.blendIntensity = 0.9;
+gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 12, distanceFallOff: 1.0, screenSpaceRadius: false });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 1, rings: 2, samples: 12 });
+composer.addPass(gtao);
 // limita valores HDR extremos (perto das lentes à noite o buffer half-float estoura → infinito/NaN apagaria a imagem no bloom)
 composer.addPass(new ShaderPass({ uniforms: { tDiffuse: { value: null } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
@@ -292,7 +313,8 @@ function materialPBR(origem) {
   } else if (tipo === 'grama' || tipo === 'solo') {
     m = new THREE.MeshStandardMaterial({ name: nome, color: tipo === 'grama' ? 0x5d7a3a : 0x7b6a52, roughness: 1 });
   } else if (tipo === 'vidro') {
-    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.05, transmission: 0.6, transparent: true, opacity: 0.4 });
+    // vidro sem 'transmission': a transmissão obrigava a redesenhar toda a cena a cada quadro (dobrava o custo da GPU)
+    m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.32, specularIntensity: 1, clearcoat: 0.6, clearcoatRoughness: 0.05 });
   } else if (tipo === 'porcelana') {
     m = new THREE.MeshPhysicalMaterial({ name: nome, color: cor, roughness: 0.15, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.1 });   // porcelana/vidro: reflexo especular nítido do horizonte
   } else {
@@ -405,7 +427,9 @@ function montaModelo(raiz) {
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
-  iniciaMedicaoFps();
+  ajustaSombraAoPatio();
+  aplicaQualidade(qualidadeEscolhida());
+  marcaSombra(); iniciaMedicaoFps();
   modeloPronto = true; renderMenu();
 }
 let vistaInicialFeita = false;
@@ -503,7 +527,7 @@ function criaGrama(caixa) {
     cor.setHSL(0.22 + Math.random() * 0.05, 0.45 + Math.random() * 0.2, 0.28 + Math.random() * 0.12);
     grama.setColorAt(i, cor); i++;
   }
-  grama.count = i;
+  grama.count = i; grama.userData.nTotal = i;
   grama.receiveShadow = true;
   scene.add(grama);
   // gramado de base (plano) por baixo das lâminas, fora do pátio
@@ -879,7 +903,7 @@ async function alternaNoite() {
     luzesNoite.visible = true; aplicaGanho();
   } else if (salvoDia) {
     scene.background = salvoDia.bg; scene.environmentIntensity = salvoDia.env; sky.visible = salvoDia.sky; hemi.intensity = salvoDia.hemi;
-    sol.intensity = salvoDia.sol; sol.castShadow = !leve; scene.fog.color.setHex(salvoDia.fog); renderer.toneMappingExposure = salvoDia.exp; luzesNoite.visible = false;
+    sol.intensity = salvoDia.sol; sol.castShadow = true; marcaSombra(); scene.fog.color.setHex(salvoDia.fog); renderer.toneMappingExposure = salvoDia.exp; luzesNoite.visible = false;
   }
   if (typeof atualizaAmbiente === 'function') atualizaAmbiente();
   atualizaAmbienteVivo();
@@ -952,30 +976,138 @@ function sincronizaMescla() {
   }
 }
 
-// ---------------------------------------------------------------- modo leve (automático em máquinas mais fracas)
-let leve = false;
-function aplicaLeve(on) {
-  leve = on;
-  renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio, PR_MAX)); composer.setPixelRatio(renderer.getPixelRatio());
-  materiaisPorcelana().forEach((m) => { m.clearcoat = on ? 0 : 1.0; });
-  aplicaLeveEtapa6();
-  sol.castShadow = !on && !noite;
-  if (grama) grama.visible = !on && $('btGrama').classList.contains('ativo');
-  $('btLeve').classList.toggle('ativo', on);
+// ---------------------------------------------------------------- PERFIS DE QUALIDADE (Automático / Baixo / Médio / Alto / Ultra)
+// Baixo: sem pós-processamento (MSAA do canvas), sombra 2048 PCF, pouca grama, sem brisa/poeira.
+// Médio: + bloom em 1/4 de resolução, MSAA 4×, sombra 4096 suave. Alto: + oclusão ambiente (GTAO). Ultra: resolução 1,5× e GTAO fino.
+// Em todos: sombra do sol "parada" (só recalcula quando algo se move) e resolução dinâmica (segura o FPS sem travar).
+const QUALIDADES = {
+  baixo: { nome: 'Baixo', pr: 0.85, composer: false, bloom: 0,    msaa: 0, ao: 0, sombra: 2048, suave: false, grama: 0.3,  efeitos: false },
+  medio: { nome: 'Médio', pr: 1.0,  composer: true,  bloom: 0.25, msaa: 4, ao: 0, sombra: 4096, suave: true,  grama: 0.65, efeitos: true },
+  alto:  { nome: 'Alto',  pr: 1.25, composer: true,  bloom: 0.5,  msaa: 4, ao: 12, sombra: 4096, suave: true, grama: 1,    efeitos: true },
+  ultra: { nome: 'Ultra', pr: 1.5,  composer: true,  bloom: 0.5,  msaa: 4, ao: 20, sombra: 8192, suave: true, grama: 1,    efeitos: true },
+};
+const ORDEM_Q = ['baixo', 'medio', 'alto', 'ultra'];
+let leve = false, Q = QUALIDADES.alto, qualId = 'alto', escalaDin = 1;
+const GPU = (() => {
+  try { const gl = renderer.getContext(), e = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)); } catch { return '?'; }
+})();
+const GPU_CURTA = (GPU.match(/(GeForce[^,(]*|Quadro[^,(]*|RTX[^,(]*|Radeon[^,(]*|Intel\(R\)[^,(]*|Iris[^,(]*|UHD[^,(]*|Apple[^,(]*|Arc[^,(]*|SwiftShader)/i)?.[1] || GPU).replace(/\s+(Direct3D|vs_|D3D).*$/i, '').replace(/\s*\(0x[0-9a-f]+\)/i, '').trim().slice(0, 42);
+const GPU_INTEL = /intel|uhd|iris|hd graphics/i.test(GPU) && !/arc/i.test(GPU);
+function qualidadeAuto() {
+  if (GPU_INTEL || /swiftshader|llvmpipe|basic render|mesa/i.test(GPU)) return 'baixo';
+  if (/rtx|rx ?[67]\d{3}|radeon pro|arc a7|apple m[2-9]/i.test(GPU)) return 'ultra';
+  if (/gtx|nvidia|geforce|quadro|radeon|rx ?\d|apple/i.test(GPU)) return 'alto';
+  return 'medio';
 }
+function qualidadeEscolhida() { let q = 'auto'; try { q = localStorage.getItem('qualidade') || 'auto'; } catch {} return q; }
+function salvaQualidade(q) { try { localStorage.setItem('qualidade', q); } catch {} }
+function prAlvo() { return Math.min(window.devicePixelRatio || 1, Q.pr) * escalaDin; }
+function redimensiona() {
+  const pr = prAlvo();
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight); css2d.setSize(innerWidth, innerHeight);
+  composer.setPixelRatio(pr); composer.setSize(innerWidth, innerHeight);
+  // bloom com resolução própria (o UnrealBloomPass usa metade do que recebe)
+  if (Q.bloom) bloom.setSize(Math.round(innerWidth * pr * Q.bloom * 2), Math.round(innerHeight * pr * Q.bloom * 2));
+  if (poeira) poeira.material.uniforms.escala.value = innerHeight * 0.5;
+}
+// sombra do sol "parada": o pátio é estático, então o mapa só é refeito quando algo muda
+let sombraPend = 3;
+function marcaSombra(n = 2) { sombraPend = Math.max(sombraPend, n); }
+function algoSeMove() {
+  for (const c of chaves) if (c.t !== c.alvo || (c.terra && c.terra.t !== c.terra.alvo)) return true;
+  for (const d of disjuntores) if (d.tranco > 0) return true;
+  return false;
+}
+renderer.shadowMap.autoUpdate = false;
+addEventListener('pointerup', () => marcaSombra(), true);
+addEventListener('keyup', (e) => { if (!/^(Key[WASDQE]|Arrow|Shift|Space)/.test(e.code)) marcaSombra(); }, true);
+function atualizaSombra() {
+  if (!sol.castShadow) return;
+  if (sombraPend > 0 || algoSeMove()) { renderer.shadowMap.needsUpdate = true; if (sombraPend > 0) sombraPend--; }
+}
+// enquadra a câmera de sombra só no pátio (sem o terreno em volta) → sombras ~3× mais nítidas
+function ajustaSombraAoPatio() {
+  const cx = new THREE.Box3(), b = new THREE.Box3();
+  for (const o of objetos) {
+    if (!o.isMesh || chao.includes(o)) continue;
+    const t = o.material?.userData?.tipo; if (t === 'solo' || t === 'grama' || t === 'brita') continue;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld); if (b.isEmpty()) continue;
+    if (b.getSize(_vQ).length() > raio * 1.2) continue;          // descarta peças gigantes (terreno/platô)
+    cx.union(b);
+  }
+  if (cx.isEmpty()) return;
+  const sp = cx.getBoundingSphere(new THREE.Sphere()), r = Math.min(Math.max(sp.radius + 30, 25), Math.max(raio, 30));   // +30 m: mantém a sombra do platô/taludes
+  const s = sol.shadow.camera; s.left = -r; s.right = r; s.top = r; s.bottom = -r; s.near = 1; s.far = r * 5; s.updateProjectionMatrix();
+  sol.position.copy(sp.center).add(SOL_DIR.clone().multiplyScalar(r * 2)); sol.target.position.copy(sp.center);
+  sol.target.updateMatrixWorld();
+  console.info(`sombra: raio ${r.toFixed(1)} m`);
+  marcaSombra();
+}
+const _vQ = new THREE.Vector3();
+function aplicaQualidade(id) {
+  const escolha = id;
+  if (id === 'auto' || !QUALIDADES[id]) id = qualidadeAuto();
+  qualId = id; Q = QUALIDADES[id]; leve = id === 'baixo'; escalaDin = 1;
+  menuQual = escolha;
+  renderer.shadowMap.type = Q.suave ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  if (sol.shadow.mapSize.x !== Q.sombra) { sol.shadow.mapSize.set(Q.sombra, Q.sombra); sol.shadow.map?.dispose(); sol.shadow.map = null; }
+  sol.castShadow = !noite;
+  for (const rt of [composer.renderTarget1, composer.renderTarget2]) if (rt.samples !== Q.msaa) { rt.samples = Q.msaa; rt.dispose(); }
+  bloom.enabled = Q.bloom > 0;
+  gtao.enabled = Q.ao > 0;
+  if (Q.ao) gtao.updateGtaoMaterial({ samples: Q.ao });
+  materiaisPorcelana().forEach((m) => { m.clearcoat = leve ? 0 : 1.0; });
+  scene.traverse((o) => { if (o.material && !Array.isArray(o.material) && o.material.isMeshStandardMaterial) o.material.needsUpdate = true; });  // troca o tipo de sombra nos shaders
+  aplicaLeveEtapa6();
+  if (grama) { grama.count = Math.floor((grama.userData.nTotal || grama.count) * Q.grama); grama.visible = $('btGrama').classList.contains('ativo'); }
+  redimensiona(); marcaSombra(3);
+  $('btLeve').querySelector('span:last-child').textContent = Q.nome;
+  $('btLeve').classList.toggle('ativo', leve);
+  renderMenu?.(); atualizaHudDesemp();
+}
+function aplicaLeve(on) { aplicaQualidade(on ? 'baixo' : qualidadeEscolhida() === 'baixo' ? 'auto' : qualidadeEscolhida()); }
 function materiaisPorcelana() { const l = new Set(); modelo?.traverse((o) => { if (o.isMesh && o.material?.isMeshPhysicalMaterial && o.material.userData.tipo === 'porcelana') l.add(o.material); }); return [...l]; }
-$('btLeve').addEventListener('click', () => { aplicaLeve(!leve); status(leve ? 'Modo leve: sem bloom, sem sombras do sol, sem grama 3D, resolução 1×' : 'Qualidade normal (AAA)'); });
+$('btLeve').addEventListener('click', () => {
+  const prox = ORDEM_Q[(ORDEM_Q.indexOf(qualId) + 1) % ORDEM_Q.length];
+  salvaQualidade(prox); aplicaQualidade(prox);
+  status(`Qualidade gráfica: ${Q.nome}${prox === qualidadeAuto() ? ' (recomendada para esta placa)' : ''}`);
+});
+// medição de FPS: resolução dinâmica + rebaixamento automático do perfil se a máquina não aguentar
 let medeFps = null;
+const din = { t: 0, q: 0, calmo: 0 };
 function iniciaMedicaoFps() { medeFps = { t: 0, q: 0, ignora: 30 }; }
+let fpsAtual = 0;
 function contaFps(dt) {
+  din.t += dt; din.q++;
+  if (din.t >= 1) {
+    fpsAtual = din.q / din.t; din.t = 0; din.q = 0;
+    if (!menuAberto && !document.hidden) {
+      if (fpsAtual < 48 && escalaDin > 0.6) { escalaDin = Math.max(0.6, +(escalaDin - 0.1).toFixed(2)); din.calmo = 0; redimensiona(); }
+      else if (fpsAtual > 57 && escalaDin < 1 && ++din.calmo >= 3) { escalaDin = Math.min(1, +(escalaDin + 0.05).toFixed(2)); din.calmo = 0; redimensiona(); }
+    }
+    atualizaHudDesemp();
+  }
   if (!medeFps) return;
   if (medeFps.ignora-- > 0) return;
   medeFps.t += dt; medeFps.q++;
   if (medeFps.t >= 4) {
     const fps = medeFps.q / medeFps.t; medeFps = null;
-    console.info('FPS médio', fps.toFixed(1));
-    if (fps < 28 && !leve) { aplicaLeve(true); status(`Modo leve ativado automaticamente (${fps.toFixed(0)} fps). Clique em "Leve" para voltar.`); }
+    console.info('FPS médio', fps.toFixed(1), Q.nome, GPU);
+    const i = ORDEM_Q.indexOf(qualId);
+    if (fps < 28 && i > 0 && qualidadeEscolhida() === 'auto') {
+      aplicaQualidade(ORDEM_Q[i - 1]); menuQual = 'auto';
+      status(`Qualidade reduzida automaticamente para ${Q.nome} (${fps.toFixed(0)} fps).`);
+    }
   }
+}
+function atualizaHudDesemp() {
+  const h = $('hudDesemp'); if (!h) return;
+  h.textContent = `${fpsAtual ? Math.round(fpsAtual) + ' fps · ' : ''}${Q.nome}${escalaDin < 1 ? ' ' + Math.round(escalaDin * 100) + '%' : ''} · ${GPU_CURTA}`;
+  h.classList.toggle('alerta', GPU_INTEL);
+  h.title = GPU_INTEL ? 'O simulador está rodando na placa Intel integrada. Se o PC tiver placa NVIDIA/AMD: Configurações do Windows → Sistema → Tela → Gráficos → adicione o aplicativo → Alto desempenho.' : `Placa de vídeo em uso: ${GPU}`;
 }
 
 // ================================================================ SIMULADOR OPERATIVO (Etapa 1 do roteiro)
@@ -2752,7 +2884,7 @@ function animaEtapa6(dt) {
 }
 
 // ================================================================ ETAPA 5 – MENU PRINCIPAL + MÚSICA PROCEDURAL
-let menuAberto = true, menuModo = 'livre', menuQual = 'aaa', musicaOn = true, modeloPronto = false, angMenu = 0;
+let menuAberto = true, menuModo = 'livre', menuQual = 'auto', musicaOn = true, modeloPronto = false, angMenu = 0;
 const mus = { ok: false };
 const NOTA = (n) => 440 * Math.pow(2, (n - 69) / 12);       // MIDI → Hz
 const ACORDES = [                                             // Ré menor 9 → Fá maior 7 → Si♭ maior 7 → Dó sus2 (progressão lenta)
@@ -2813,7 +2945,6 @@ function abreMenu() {
 }
 function iniciaSimulador() {
   if (!modeloPronto) return;
-  aplicaLeve(menuQual === 'leve');
   volumeMusica(0, 1.5);
   $('menu').classList.add('saindo'); setTimeout(() => $('menu').classList.add('oculto'), 900);
   menuAberto = false;
@@ -2832,13 +2963,13 @@ function iniciaSimulador() {
     camera.position.set(c.x - 6, y, c.z + 4); camera.lookAt(c.x, y, c.z);
     if (modo !== 'caminhada') alternaModo();
   }
-  registraEvento(`Simulador iniciado – modo ${{ livre: 'Operação livre', treino: 'Treinamento & cenários', termo: 'Inspeção termográfica', nr10: 'Segurança NR-10 & pedestre' }[menuModo]} · qualidade ${menuQual === 'leve' ? 'Leve' : 'Padrão AAA'}`, 'SISTEMA');
+  registraEvento(`Simulador iniciado – modo ${{ livre: 'Operação livre', treino: 'Treinamento & cenários', termo: 'Inspeção termográfica', nr10: 'Segurança NR-10 & pedestre' }[menuModo]} · qualidade ${Q.nome}${menuQual === 'auto' ? ' (automática)' : ''} · ${GPU_CURTA}`, 'SISTEMA');
   atualizaAmbienteVivo();
 }
 $('menu').addEventListener('pointerdown', ligaMusicaSePreciso);
 $('menu').addEventListener('click', (ev) => {
   const c = ev.target.closest('.cartao'); if (c) { menuModo = c.dataset.modo; renderMenu(); return; }
-  const q = ev.target.closest('[data-qual]'); if (q) { menuQual = q.dataset.qual; aplicaLeve(menuQual === 'leve'); renderMenu(); return; }
+  const q = ev.target.closest('[data-qual]'); if (q) { salvaQualidade(q.dataset.qual); aplicaQualidade(q.dataset.qual); renderMenu(); return; }
   if (ev.target.closest('#btMusica')) { musicaOn = !musicaOn; if (musicaOn) { montaMusica(); volumeMusica(0.9, 1.2); } else volumeMusica(0, 0.6); renderMenu(); return; }
   if (ev.target.closest('#btIniciar')) iniciaSimulador();
 });
@@ -3193,7 +3324,7 @@ function animaEtapa8(dt) {
   tClima += dt; if (tClima > 0.5) { tClima = 0; atualizaEtiquetasBacia(); atualizaSomChuva(); }
 }
 
-window.__se = { teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+window.__se = { aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -3219,14 +3350,12 @@ function laco() {
   gramaU.tempo.value += dt;
   animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaMenu(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
-  if (leve) renderer.render(scene, camera); else composer.render();
+  atualizaSombra();
+  if (!Q.composer) renderer.render(scene, camera); else composer.render();
   css2d.render(scene, camera);
 }
 renderer.setAnimationLoop(laco);
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight); css2d.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); bloom.resolution.set(innerWidth / 2, innerHeight / 2);
-});
+addEventListener('resize', redimensiona);
 
 // ---------------------------------------------------------------- início
 (async () => {
@@ -3234,5 +3363,6 @@ addEventListener('resize', () => {
   await carregaMapa();
   preencheVistas();
   await carregaKits();       // céu: cúpula própria + PMREM (o sky.jpg não é mais usado)
+  carregaAmbienteHDRI();
   await carregaModelo();
 })();
