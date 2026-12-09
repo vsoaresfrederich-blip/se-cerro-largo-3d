@@ -424,6 +424,7 @@ function montaModelo(raiz) {
   preparaSimulador();
   preparaEtapa6();
   preparaDrenagem();
+  preparaOperador();
   montaArvore();
   montaAudioHum();
   status(`${pecas.length} peças · ${origemCarga}`);
@@ -538,7 +539,7 @@ function criaGrama(caixa) {
 }
 
 // ---------------------------------------------------------------- navegação
-let modo = 'orbita';
+let modo = 'orbita', emCena = false;
 let bloqueioNR10 = null;   // definido na Etapa 4 (barreira da zona de risco)
 const teclas = {};
 let velY = 0;
@@ -560,7 +561,7 @@ function atualizaUIModo() {
   $('mira').classList.toggle('oculto', modo !== 'caminhada');
   $('dicaCaminhada').classList.toggle('oculto', modo !== 'caminhada');
 }
-walk.addEventListener('unlock', () => { if (modo === 'caminhada') { modo = 'orbita'; orbit.enabled = true; orbit.target.copy(pontoFrente(20)); atualizaUIModo(); } });
+walk.addEventListener('unlock', () => { if (emCena) return; if (modo === 'caminhada') { modo = 'orbita'; orbit.enabled = true; orbit.target.copy(pontoFrente(20)); atualizaUIModo(); } });
 addEventListener('keydown', (e) => { teclas[e.code] = true; });
 addEventListener('keyup', (e) => { teclas[e.code] = false; });
 const rayChao = new THREE.Raycaster(); rayChao.firstHitOnly = true; rayChao.layers.enableAll();
@@ -1046,7 +1047,7 @@ function ajustaSombraAoPatio() {
   console.info(`sombra: raio ${r.toFixed(1)} m`);
   marcaSombra();
 }
-const _vQ = new THREE.Vector3();
+const _vQ = new THREE.Vector3(), _prLer = new THREE.Vector3(0.052, -0.073, 0.065), _prIdle = new THREE.Vector3(0.02, -0.1, 0.03);
 function aplicaQualidade(id) {
   const escolha = id;
   if (id === 'auto' || !QUALIDADES[id]) id = qualidadeAuto();
@@ -1852,7 +1853,7 @@ function preparaSimulador() {
   }
   for (const e of Object.values(ELEM)) {
     const b = caixas.get(e.id); if (!b) continue;
-    b.getCenter(e.pos);
+    b.getCenter(e.pos); e.caixa = b.clone();
     e.rot = criaEtiqueta(new THREE.Vector3(e.pos.x, b.max.y + 0.7, e.pos.z));
   }
   for (const t of TRAFOS) {
@@ -3348,7 +3349,293 @@ function animaEtapa8(dt) {
   tClima += dt; if (tClima > 0.5) { tClima = 0; atualizaEtiquetasBacia(); atualizaSomChuva(); }
 }
 
-window.__se = { aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
+// ================================================================ ETAPA 9 – OPERADOR EM CAMPO (boneco com EPIs, mãos, Ordem de Manobra e alerta de segurança)
+// Boneco: eletricista com vestimenta antichama azul-marinho e faixas refletivas, capacete classe B com jugular, protetor facial
+// anti-arco (viseira), balaclava antichama, óculos, protetor auricular tipo concha, luvas isolantes de borracha com luva de
+// cobertura de couro e botina de segurança. Sem logotipos de empresas reais.
+// Fluxo no modo pedestre: aproximar do equipamento → "E – Manobrar" → take do operador conferindo a Ordem de Manobra na
+// prancheta → alerta de segurança (checklist) → mão executa o comando local → manobra (com todos os intertravamentos).
+const OP = { grupo: null, j: {}, braços: null, alvo: null, ultimoPe: null, nOM: 0, pose: 'idle', t: 0, acao: 0, viseira: 0 };
+const PERTO_OP = 3.2;      // distância (m) do operador à caixa do equipamento para oferecer a manobra
+function matOp(c, o = {}) { return new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, metalness: 0, ...o }); }
+const MOP = {
+  fr: matOp(0x1d2b47), frEsc: matOp(0x172238), refl: matOp(0xd9dee3, { roughness: 0.25, metalness: 0.75 }),
+  pele: matOp(0xc58b66, { roughness: 0.7 }), bala: matOp(0x3b4049), capacete: matOp(0xf4f4f0, { roughness: 0.35 }),
+  preto: matOp(0x15171a, { roughness: 0.6 }), oculos: matOp(0x1a2228, { roughness: 0.1, metalness: 0.6 }),
+  concha: matOp(0xf2c230, { roughness: 0.5 }), borracha: matOp(0xe8c22c, { roughness: 0.55 }), couro: matOp(0xa87a4c, { roughness: 0.9 }),
+  viseira: new THREE.MeshPhysicalMaterial({ color: 0xb8e0d2, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }),
+  madeira: matOp(0x7a4e26, { roughness: 0.7 }), clipe: matOp(0xb9bec4, { roughness: 0.3, metalness: 0.9 }),
+};
+function pOp(pai, geo, mat, x = 0, y = 0, z = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; m.raycast = () => {}; pai.add(m); return m; }
+function jOp(pai, x, y, z) { const g = new THREE.Group(); g.position.set(x, y, z); pai.add(g); return g; }
+function faixa(pai, r, y, h = 0.045) { return pOp(pai, new THREE.CylinderGeometry(r, r, h, 20, 1, true), MOP.refl, 0, y, 0); }
+// folha da Ordem de Manobra (textura desenhada no navegador)
+const folhaOM = (() => { const c = document.createElement('canvas'); c.width = 512; c.height = 700; const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return { c, t }; })();
+function textoOM(e, acao) {
+  const tens = (VAOS.find((v) => v.id === e.vao)?.setor === 'MT') ? '23,1 kV' : '69 kV';
+  const id = `${cod(e.id)} (${e.id})`, est = textoEtiqueta(e);
+  return { num: `OM-CLA-2026/${String(OP.nOM).padStart(3, '0')}`, id, tens, vao: VAOS.find((v) => v.id === e.vao)?.nome || e.vao,
+    passos: [`Confirmar identificação no campo: ${id} – ${TIPO_TXT[e.tipo]} ${tens}`, `Verificar estado atual: ${est.pos} / ${est.en}`,
+      'Comunicar o Centro de Operação e obter autorização', `${acao === 'abrir' ? 'ABRIR' : 'FECHAR'} ${cod(e.id)} pelo comando local`,
+      'Confirmar a posição no indicador mecânico e no SCADA', 'Registrar o horário e comunicar a conclusão ao COD'] };
+}
+function desenhaFolhaOM(om, feitos = 0) {
+  const { c, t } = folhaOM, g = c.getContext('2d');
+  g.fillStyle = '#fbfaf5'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#1d2b47'; g.fillRect(0, 0, c.width, 74);
+  g.fillStyle = '#fff'; g.font = 'bold 30px Arial'; g.fillText('ORDEM DE MANOBRA', 24, 34); g.font = '18px Arial'; g.fillText(`${om.num} · SE Cerro Largo 69/23,1 kV`, 24, 60);
+  g.fillStyle = '#222'; g.font = 'bold 19px Arial'; g.fillText(`Equipamento: ${om.id}`, 24, 112); g.font = '17px Arial'; g.fillText(`Vão: ${om.vao}`, 24, 138);
+  g.strokeStyle = '#9aa4ad'; g.lineWidth = 1;
+  om.passos.forEach((p, i) => {
+    const y = 176 + i * 78; g.strokeRect(24, y, 32, 32);
+    if (i < feitos) { g.strokeStyle = '#1e9e3a'; g.lineWidth = 4; g.beginPath(); g.moveTo(30, y + 16); g.lineTo(38, y + 26); g.lineTo(52, y + 6); g.stroke(); g.strokeStyle = '#9aa4ad'; g.lineWidth = 1; }
+    g.fillStyle = '#222'; g.font = 'bold 17px Arial'; g.fillText(`${i + 1}.`, 66, y + 14);
+    g.font = '16px Arial'; const pal = p.split(' '); let lin = '', ly = y + 14;
+    for (const w of pal) { if (g.measureText(lin + w).width > 400) { g.fillText(lin, 92, ly); lin = ''; ly += 21; } lin += w + ' '; } g.fillText(lin, 92, ly);
+  });
+  g.fillStyle = '#7a8590'; g.font = 'italic 14px Arial'; g.fillText('Simulação de treinamento – documento fictício', 24, 684);
+  t.needsUpdate = true;
+}
+function criaPrancheta() {
+  const g = new THREE.Group();
+  pOp(g, new THREE.BoxGeometry(0.235, 0.32, 0.01), MOP.madeira);
+  const folha = new THREE.Mesh(new THREE.PlaneGeometry(0.215, 0.29), new THREE.MeshStandardMaterial({ map: folhaOM.t, roughness: 0.9 }));
+  folha.position.set(0, -0.012, 0.0055); folha.raycast = () => {}; g.add(folha);
+  pOp(g, new THREE.BoxGeometry(0.09, 0.03, 0.014), MOP.clipe, 0, 0.15, 0.007);
+  return g;
+}
+function maoLuva(pai, lado) {         // luva isolante de borracha (punho amarelo, longo) + luva de cobertura de couro
+  pOp(pai, new THREE.CylinderGeometry(0.058, 0.05, 0.15, 14), MOP.borracha, 0, -0.17, 0);
+  const m = jOp(pai, 0, -0.27, 0);
+  pOp(m, new THREE.BoxGeometry(0.085, 0.1, 0.045), MOP.couro, 0, -0.04, 0);
+  for (let k = 0; k < 4; k++) pOp(m, new THREE.CapsuleGeometry(0.0115, 0.045, 3, 6), MOP.couro, -0.03 + k * 0.02, -0.115, 0.004);
+  pOp(m, new THREE.CapsuleGeometry(0.013, 0.04, 3, 6), MOP.couro, lado * 0.05, -0.05, 0.015).rotation.z = lado * 0.6;
+  return m;
+}
+function criaOperador() {
+  const raiz = new THREE.Group(); raiz.name = 'Operador (EPI completo)';
+  const j = {};
+  j.quadril = jOp(raiz, 0, 0.95, 0);
+  pOp(j.quadril, new THREE.BoxGeometry(0.34, 0.2, 0.22), MOP.fr, 0, 0, 0);
+  pOp(j.quadril, new THREE.BoxGeometry(0.345, 0.045, 0.225), MOP.preto, 0, 0.08, 0);               // cinto
+  for (const l of [-1, 1]) {
+    const coxa = j[l < 0 ? 'pernaE' : 'pernaD'] = jOp(j.quadril, l * 0.095, -0.05, 0);
+    pOp(coxa, new THREE.CapsuleGeometry(0.078, 0.3, 4, 12), MOP.fr, 0, -0.21, 0);
+    const joelho = j[l < 0 ? 'joelhoE' : 'joelhoD'] = jOp(coxa, 0, -0.43, 0);
+    pOp(joelho, new THREE.CapsuleGeometry(0.066, 0.3, 4, 12), MOP.fr, 0, -0.2, 0);
+    faixa(joelho, 0.07, -0.2); faixa(joelho, 0.07, -0.29);
+    pOp(joelho, new THREE.BoxGeometry(0.125, 0.12, 0.28), MOP.preto, 0, -0.42, 0.045);              // botina
+  }
+  j.tronco = jOp(j.quadril, 0, 0.08, 0);
+  pOp(j.tronco, new THREE.CapsuleGeometry(0.17, 0.22, 4, 16), MOP.fr, 0, 0.29, 0).scale.set(1.2, 1, 0.72);
+  faixa(j.tronco, 0.177, 0.2).scale.set(1.2, 1, 0.74); faixa(j.tronco, 0.18, 0.37).scale.set(1.2, 1, 0.74);
+  for (const l of [-1, 1]) pOp(j.tronco, new THREE.BoxGeometry(0.045, 0.36, 0.01), MOP.refl, l * 0.1, 0.29, 0.128).rotation.z = l * -0.05;   // suspensório refletivo
+  pOp(j.tronco, new THREE.CylinderGeometry(0.075, 0.09, 0.07, 14), MOP.frEsc, 0, 0.55, 0);           // gola
+  j.cabeca = jOp(j.tronco, 0, 0.6, 0);
+  pOp(j.cabeca, new THREE.CylinderGeometry(0.055, 0.06, 0.08, 12), MOP.bala, 0, 0.03, 0);
+  pOp(j.cabeca, new THREE.SphereGeometry(0.112, 20, 16), MOP.bala, 0, 0.15, -0.005);                // balaclava antichama
+  pOp(j.cabeca, new THREE.SphereGeometry(0.082, 18, 14), MOP.pele, 0, 0.145, 0.05).scale.set(1, 1.15, 0.75);   // rosto (abertura)
+  pOp(j.cabeca, new THREE.BoxGeometry(0.16, 0.034, 0.03), MOP.oculos, 0, 0.17, 0.108);              // óculos de segurança
+  const cap = jOp(j.cabeca, 0, 0.175, 0);                                                            // capacete classe B
+  pOp(cap, new THREE.SphereGeometry(0.135, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), MOP.capacete, 0, 0, 0).scale.set(1, 1.05, 1.12);
+  pOp(cap, new THREE.BoxGeometry(0.03, 0.02, 0.3), MOP.capacete, 0, 0.13, 0);                        // nervura
+  const aba = pOp(cap, new THREE.CylinderGeometry(0.15, 0.155, 0.012, 28), MOP.capacete, 0, 0.0, 0.03); aba.scale.set(1, 1, 1.25);
+  pOp(cap, new THREE.TorusGeometry(0.108, 0.006, 6, 24, Math.PI), MOP.preto, 0, -0.03, 0.015).rotation.set(0, Math.PI / 2, Math.PI);   // jugular
+  for (const l of [-1, 1]) { const c = pOp(cap, new THREE.CylinderGeometry(0.048, 0.048, 0.035, 16), MOP.concha, l * 0.128, -0.035, 0); c.rotation.z = Math.PI / 2; }  // protetor auricular
+  j.viseira = jOp(cap, 0, 0.03, 0.02);                                                               // protetor facial anti-arco (articulado)
+  const vis = pOp(j.viseira, new THREE.CylinderGeometry(0.155, 0.155, 0.23, 24, 1, true, -1.15, 2.3), MOP.viseira, 0, -0.1, 0); vis.castShadow = false;
+  vis.scale.set(1, 1, 1.05);
+  for (const l of [-1, 1]) {
+    const o = j[l < 0 ? 'ombroE' : 'ombroD'] = jOp(j.tronco, l * 0.235, 0.47, 0);
+    pOp(o, new THREE.SphereGeometry(0.07, 14, 10), MOP.fr);
+    pOp(o, new THREE.CapsuleGeometry(0.06, 0.2, 4, 12), MOP.fr, 0, -0.15, 0); faixa(o, 0.064, -0.19);
+    const cot = j[l < 0 ? 'cotoveloE' : 'cotoveloD'] = jOp(o, 0, -0.3, 0);
+    pOp(cot, new THREE.CapsuleGeometry(0.052, 0.14, 4, 12), MOP.fr, 0, -0.08, 0);
+    j[l < 0 ? 'maoE' : 'maoD'] = maoLuva(cot, l);
+  }
+  OP.prancheta = criaPrancheta(); OP.prancheta.position.set(0.02, -0.1, 0.03); OP.prancheta.rotation.set(-0.05, 1.45, 0); j.maoE.add(OP.prancheta);
+  raiz.traverse((o) => { if (o.isMesh) o.raycast = () => {}; });
+  OP.grupo = raiz; OP.j = j; scene.add(raiz); raiz.visible = false;
+  return raiz;
+}
+// braços em primeira pessoa (presos à câmera): mão direita executa o comando, mão esquerda segura a prancheta
+function criaBracosFP() {
+  const g = new THREE.Group(); g.name = 'Mãos do operador (1ª pessoa)';
+  const lado = (l) => {
+    const b = jOp(g, l * 0.17, -0.2, -0.12);
+    const pun = jOp(b, 0, 0, 0); pun.rotation.x = Math.PI / 2 + 0.3;          // antebraço apontando para a frente e um pouco para cima
+    pOp(pun, new THREE.CapsuleGeometry(0.048, 0.3, 4, 12), MOP.fr, 0, 0.08, 0);   // manga
+    faixa(pun, 0.052, -0.02);
+    const mao = maoLuva(pun, l);
+    return { b, pun, mao };
+  };
+  const D = lado(1), E = lado(-1);
+  const pr = criaPrancheta(); pr.scale.setScalar(0.62); pr.position.set(0.05, -0.05, -0.1); pr.rotation.set(-2.39, 0.25, 0.25); E.mao.add(pr); OP.pranchetaFP = pr;
+  g.scale.setScalar(0.85);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.raycast = () => {}; } });
+  camera.add(g); if (!camera.parent) scene.add(camera);
+  OP.bracos = { g, D, E }; g.visible = false;
+}
+// poses (ângulos alvo) – interpolação suave em animaOperador
+const POSES = {
+  idle: { ombroE: [0.05, 0, 0.08], ombroD: [0.05, 0, -0.08], cotoveloE: [-0.25, 0, 0], cotoveloD: [-0.25, 0, 0], cabeca: [0.05, 0, 0], viseira: -1.35 },
+  prancheta: { ombroE: [-0.15, 0, 0.45], cotoveloE: [-1.25, 0, 0], ombroD: [-0.25, 0, -0.55], cotoveloD: [-1.45, 0, 0], cabeca: [0.45, 0, 0], viseira: -1.35 },   // ângulos ajustados numericamente (mão E à frente do peito)
+  manobra: { ombroE: [-0.3, 0, 0.2], cotoveloE: [-1.5, 0.3, 0], ombroD: [-1.35, 0, -0.1], cotoveloD: [-0.25, 0, 0], cabeca: [0.12, 0, 0], viseira: 0 },
+};
+function animaOperador(dt) {
+  if (!OP.grupo) return;
+  OP.t += dt;
+  const P = POSES[OP.pose] || POSES.idle, k = 1 - Math.exp(-dt * 6);
+  for (const n of ['ombroE', 'ombroD', 'cotoveloE', 'cotoveloD', 'cabeca']) {
+    const a = P[n] || POSES.idle[n] || [0, 0, 0], r = OP.j[n].rotation;
+    r.x += (a[0] - r.x) * k; r.y += (a[1] - r.y) * k; r.z += (a[2] - r.z) * k;
+  }
+  OP.j.viseira.rotation.x += ((P.viseira ?? -1.35) - OP.j.viseira.rotation.x) * k;
+  const ler = OP.pose === 'prancheta', pr = OP.prancheta;                     // prancheta: junto ao corpo (idle) ou na frente (leitura)
+  pr.rotation.x += ((ler ? -0.809 : -0.05) - pr.rotation.x) * k; pr.rotation.y += ((ler ? 0.477 : 1.45) - pr.rotation.y) * k; pr.rotation.z += ((ler ? -2.889 : 0) - pr.rotation.z) * k;
+  pr.position.lerp(ler ? _prLer : _prIdle, k);
+  OP.j.tronco.position.y = 0.08 + Math.sin(OP.t * 1.8) * 0.004;          // respiração
+  if (OP.pose === 'prancheta') OP.j.cotoveloD.rotation.z = Math.sin(OP.t * 2.2) * 0.08;   // caneta acompanhando os itens
+  // corpo visível no modo órbita (na última posição do pedestre) e durante o take
+  const fp = modo === 'caminhada' && !emCena;
+  OP.grupo.visible = !fp && !menuAberto && operadorOn;
+  if (fp && OP.ultimoPe) { /* posição atualizada em atualizaOperadorPe */ }
+  if (OP.bracos) {
+    OP.bracos.g.visible = fp && operadorOn;
+    const b = OP.bracos, bob = Math.sin(faseBob) * ampBob;
+    b.g.position.set(0, -bob * 0.6 - 0.01, 0);
+    const a = OP.acao;                     // 0..1 – avanço da mão direita (aperto do botão de comando)
+    b.D.b.position.set(0.17 - a * 0.08, -0.2 + a * 0.05, -0.12 - a * 0.22);
+    b.D.pun.rotation.x = Math.PI / 2 + 0.3 - a * 0.25;
+    b.E.b.position.set(-0.17, -0.21, -0.12);
+  }
+}
+function atualizaOperadorPe() {             // guarda onde o pedestre está (o boneco fica ali ao voltar para a órbita)
+  if (!OP.grupo || modo !== 'caminhada' || emCena) return;
+  const y = pontoNoChao(camera.position.x, camera.position.z, camera.position.y + 0.2) ?? ((baseY ?? camera.position.y) - OLHO);
+  OP.ultimoPe = new THREE.Vector3(camera.position.x, y, camera.position.z);
+  const d = new THREE.Vector3(); camera.getWorldDirection(d);
+  OP.grupo.position.copy(OP.ultimoPe); OP.grupo.rotation.y = Math.atan2(d.x, d.z);
+}
+function posicionaOperadorInicial() {
+  if (!OP.grupo) return;
+  const e = ELEM['DJ-02'] || Object.values(ELEM).find((x) => x.caixa);
+  if (!e?.caixa) return;
+  const c = e.caixa.getCenter(new THREE.Vector3()), x = c.x - 2.2, z = e.caixa.max.z + 1.6;
+  const y = pontoNoChao(x, z) ?? e.caixa.min.y;
+  OP.grupo.position.set(x, y, z); OP.grupo.rotation.y = Math.atan2(c.x - x, c.z - z);
+}
+// ---- proximidade: equipamento manobrável mais próximo
+function equipamentoPerto() {
+  const p = camera.position; let melhor = null, dm = PERTO_OP;
+  for (const e of Object.values(ELEM)) {
+    if (!e.caixa || e.mov) continue;
+    const dx = Math.max(e.caixa.min.x - p.x, 0, p.x - e.caixa.max.x), dz = Math.max(e.caixa.min.z - p.z, 0, p.z - e.caixa.max.z);
+    const d = Math.hypot(dx, dz); if (d < dm) { dm = d; melhor = e; }
+  }
+  return melhor;
+}
+let tPerto = 0, operadorOn = true;
+function atualizaPromptOp(dt) {
+  tPerto += dt; if (tPerto < 0.15) return; tPerto = 0;
+  const el = $('promptOp');
+  const e = modo === 'caminhada' && !emCena && !ocupado ? equipamentoPerto() : null;
+  OP.alvo = e;
+  if (!e) { el.classList.add('oculto'); return; }
+  const t = textoEtiqueta(e), tens = VAOS.find((v) => v.id === e.vao)?.setor === 'MT' ? '23,1 kV' : '69 kV';
+  el.innerHTML = `<kbd>E</kbd> <b>Manobrar ${cod(e.id)}</b> <span>${e.id} · ${TIPO_TXT[e.tipo]} ${tens}</span> <i class="${t.en === 'ENERGIZADO' ? 'en' : 'de'}">${t.pos} · ${t.en}</i>`;
+  el.classList.remove('oculto');
+}
+// ---- take: operador conferindo a Ordem de Manobra na prancheta
+async function takeOrdemManobra(e, acao) {
+  OP.nOM++; const om = textoOM(e, acao); desenhaFolhaOM(om, 0);
+  const salvaPos = camera.position.clone(), salvaQ = camera.quaternion.clone();
+  emCena = true; try { walk.unlock(); } catch {}
+  // boneco onde o pedestre está, de frente para o equipamento
+  const pe = new THREE.Vector3(camera.position.x, pontoNoChao(camera.position.x, camera.position.z, camera.position.y + 0.2) ?? ((baseY ?? camera.position.y) - OLHO), camera.position.z);
+  const alvo = e.caixa.getCenter(new THREE.Vector3());
+  OP.grupo.position.copy(pe); OP.grupo.rotation.y = Math.atan2(alvo.x - pe.x, alvo.z - pe.z);
+  OP.pose = 'prancheta';
+  const frente = new THREE.Vector3(Math.sin(OP.grupo.rotation.y), 0, Math.cos(OP.grupo.rotation.y)), dir = new THREE.Vector3(frente.z, 0, -frente.x);
+  const olhar = pe.clone().add(new THREE.Vector3(0, 1.3, 0)).addScaledVector(frente, 0.25);
+  const c0 = pe.clone().add(new THREE.Vector3(0, 1.55, 0)).addScaledVector(frente, 2.1).addScaledVector(dir, 1.1);    // frente-lateral
+  const c1 = pe.clone().add(new THREE.Vector3(0, 2.25, 0)).addScaledVector(frente, -0.05).addScaledVector(dir, -0.6);   // por cima do ombro esquerdo (lê a folha)
+  const ol1 = pe.clone().add(new THREE.Vector3(0, 1.25, 0)).addScaledVector(frente, 0.36).addScaledVector(dir, -0.05);
+  $('cenaOM').classList.remove('oculto'); $('cenaOM').querySelector('.leg').textContent = `${om.num} · conferindo a Ordem de Manobra – ${om.id}`;
+  let pular = false; const fimPular = () => { pular = true; };
+  $('cenaOM').addEventListener('click', fimPular, { once: true });
+  const T = OP.durTake || 5.2, t0 = performance.now();
+  await new Promise((ok) => {
+    const passo = () => {
+      const s = OP.takeFix ?? Math.min(1, (performance.now() - t0) / 1000 / T), e2 = s * s * (3 - 2 * s);
+      const m = Math.min(1, e2 * 1.6);
+      camera.position.lerpVectors(c0, c1, Math.max(0, (e2 - 0.35) / 0.65));
+      camera.lookAt(new THREE.Vector3().lerpVectors(olhar, ol1, Math.max(0, (e2 - 0.35) / 0.65)));
+      desenhaFolhaOM(om, Math.floor(m * om.passos.length * 0.55));
+      if ((s >= 1 && OP.takeFix == null) || pular) return ok(); requestAnimationFrame(passo);
+    };
+    passo();
+  });
+  desenhaFolhaOM(om, 3);
+  $('cenaOM').classList.add('oculto');
+  return { om, volta: () => { camera.position.copy(salvaPos); camera.quaternion.copy(salvaQ); } };
+}
+// ---- alerta de segurança (checklist obrigatório)
+function alertaSeguranca(e, acao, om) {
+  return new Promise((ok) => {
+    const m = $('alertaSeg'), t = textoEtiqueta(e), setor = VAOS.find((v) => v.id === e.vao)?.setor, tens = setor === 'MT' ? '23,1 kV' : '69 kV';
+    const zr = setor === 'MT' ? '0,56 m' : '0,90 m', zc = setor === 'MT' ? '1,56 m' : '1,90 m';
+    const chave = e.tipo !== 'DJ', djVao = e.dj ? ELEM[e.dj] : null;
+    const prox = typeof proximidade === 'function' ? proximidade(camera.position) : null;
+    const avisos = [
+      `<b>Risco de choque e arco elétrico</b> – partes energizadas em ${tens}. Não invada a zona de risco (${zr}) nem a zona controlada (${zc}) – NR-10, Anexo II.`,
+      '<b>EPI completo</b>: capacete com jugular e protetor facial anti-arco abaixado, balaclava e vestimenta antichama, óculos, protetor auricular, luvas isolantes com cobertura e botina de segurança.',
+      `<b>Siga a Ordem de Manobra ${om.num}</b> passo a passo e mantenha comunicação com o Centro de Operação antes e depois de cada passo.`,
+      chave ? `<b>Seccionadora não interrompe carga</b>: confirme o disjuntor do vão ${djVao ? cod(djVao.id) + ' (' + djVao.id + ') ' : ''}ABERTO antes de operar.` : '<b>Disjuntor</b>: confira ausência de alarmes (pressão de SF6, mola carregada, bloqueios) antes do comando.',
+      'Posicione-se de lado para o equipamento, fora da linha de abertura das lâminas e longe de partes que possam projetar material.',
+      'Em qualquer anormalidade (ruído, cheiro de queimado, fumaça, arco) <b>interrompa e comunique</b> o Centro de Operação.',
+    ];
+    if (prox && prox.folgaC < 0) avisos.unshift(`<b class="crit">ATENÇÃO: você está dentro da zona controlada.</b> Afaste-se antes de manobrar.`);
+    m.querySelector('.corpo').innerHTML =
+      `<div class="eq"><span class="cod">${cod(e.id)}</span><div><b>${e.id} · ${TIPO_TXT[e.tipo]} ${tens}</b><small>${t.pos} · <i class="${t.en === 'ENERGIZADO' ? 'en' : 'de'}">${t.en}</i> → ação: <b>${acao === 'abrir' ? 'ABRIR' : 'FECHAR'}</b></small></div></div>` +
+      `<ul class="avisos">${avisos.map((a) => `<li>${a}</li>`).join('')}</ul>` +
+      `<div class="chk"><label><input type="checkbox"> Estou usando todos os EPIs exigidos</label>` +
+      `<label><input type="checkbox"> Conferi a Ordem de Manobra e a placa de identificação do equipamento</label>` +
+      `<label><input type="checkbox"> Comuniquei o Centro de Operação e recebi autorização</label></div>`;
+    const bt = m.querySelector('.exec'); bt.textContent = `${acao === 'abrir' ? 'ABRIR' : 'FECHAR'} ${cod(e.id)}`; bt.disabled = true;
+    const caixas = [...m.querySelectorAll('input[type=checkbox]')];
+    caixas.forEach((c) => c.addEventListener('change', () => { bt.disabled = !caixas.every((x) => x.checked); }));
+    m.classList.remove('oculto'); tocaSomAlerta();
+    const fecha = (v) => { m.classList.add('oculto'); bt.onclick = null; m.querySelector('.canc').onclick = null; ok(v); };
+    bt.onclick = () => fecha(true); m.querySelector('.canc').onclick = () => fecha(false);
+  });
+}
+function tocaSomAlerta() { try { if (audioLigado) bip(); } catch {} }
+// ---- sequência completa
+async function iniciaManobraCampo(e) {
+  if (!e || emCena || ocupado) return;
+  const acao = e.fechado ? 'abrir' : 'fechar';
+  const { om, volta } = await takeOrdemManobra(e, acao);
+  const ok = await alertaSeguranca(e, acao, om);
+  volta(); OP.pose = 'idle'; emCena = false;
+  if (modo === 'caminhada') { try { walk.lock(); } catch {} }
+  if (!ok) { registraEvento(`${cod(e.id)} – manobra cancelada no campo (${om.num})`, 'SEGURANÇA'); return; }
+  registraEvento(`${om.num}: checklist de segurança confirmado – ${cod(e.id)} ${acao.toUpperCase()}`, 'SEGURANÇA');
+  $('visorFP').classList.remove('oculto');                                   // protetor facial abaixado
+  await animaMao();
+  await operar(e.id, acao);
+  setTimeout(() => $('visorFP').classList.add('oculto'), 1500);
+}
+function animaMao() {
+  return new Promise((ok) => { const t0 = performance.now(); const f = () => {
+    const s = (performance.now() - t0) / 900; OP.acao = s < 0.5 ? Math.sin(s * Math.PI) : Math.max(0, Math.sin(s * Math.PI));
+    if (s >= 1) { OP.acao = 0; return ok(); } requestAnimationFrame(f); }; f(); });
+}
+addEventListener('keydown', (ev) => { if (ev.code === 'KeyE' && modo === 'caminhada' && OP.alvo && !emCena) { ev.preventDefault(); iniciaManobraCampo(OP.alvo); } });
+function preparaOperador() { if (!OP.grupo) { criaOperador(); criaBracosFP(); desenhaFolhaOM({ num: 'OM-CLA-2026/—', id: '—', vao: '—', passos: ['Aguardando a próxima manobra'] }); } posicionaOperadorInicial(); }
+function animaEtapa9(dt) { if (!OP.grupo) return; atualizaOperadorPe(); animaOperador(dt); atualizaPromptOp(dt); }
+
+window.__se = { OP, posicionaOperadorInicial, iniciaManobraCampo, takeOrdemManobra, alertaSeguranca, equipamentoPerto, aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
 
 
@@ -3372,7 +3659,7 @@ const relogio = new THREE.Clock();
 function laco() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   gramaU.tempo.value += dt;
-  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaMenu(dt); contaFps(dt);
+  animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaEtapa9(dt); animaMenu(dt); contaFps(dt);
   if (modo === 'caminhada' && walk.isLocked) atualizaCaminhada(dt); else orbit.update();
   atualizaSombra();
   if (!Q.composer) renderer.render(scene, camera); else composer.render();
