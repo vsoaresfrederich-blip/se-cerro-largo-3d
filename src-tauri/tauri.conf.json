@@ -18,7 +18,8 @@
         "minHeight": 640,
         "maximized": true,
         "resizable": true,
-        "center": true
+        "center": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force_high_performance_gpu"
       }
     ],
     "security": {

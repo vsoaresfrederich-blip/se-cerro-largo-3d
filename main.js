@@ -1107,7 +1107,7 @@ function atualizaHudDesemp() {
   const h = $('hudDesemp'); if (!h) return;
   h.textContent = `${fpsAtual ? Math.round(fpsAtual) + ' fps · ' : ''}${Q.nome}${escalaDin < 1 ? ' ' + Math.round(escalaDin * 100) + '%' : ''} · ${GPU_CURTA}`;
   h.classList.toggle('alerta', GPU_INTEL);
-  h.title = GPU_INTEL ? 'O simulador está rodando na placa Intel integrada. Se o PC tiver placa NVIDIA/AMD: Configurações do Windows → Sistema → Tela → Gráficos → adicione o aplicativo → Alto desempenho.' : `Placa de vídeo em uso: ${GPU}`;
+  h.title = GPU_INTEL ? (APP ? 'Rodando na placa Intel integrada. O aplicativo já pede a placa dedicada; se continuar assim: Painel de Controle NVIDIA → Gerenciar configurações 3D → Configurações do programa → Adicionar → msedgewebview2.exe → Processador NVIDIA de alto desempenho.' : 'Rodando na placa Intel integrada. Configurações do Windows → Sistema → Tela → Gráficos → adicione o navegador (Chrome/Edge) → Alto desempenho, e reabra o navegador.') : `Placa de vídeo em uso: ${GPU}`;
 }
 
 // ================================================================ SIMULADOR OPERATIVO (Etapa 1 do roteiro)
