@@ -55,6 +55,16 @@
     <header>Cenários de treinamento<button class="fechar" title="Fechar">×</button></header>
     <div id="corpoCenarios"></div>
   </aside>
+  <aside id="painelMissoes" class="painel direita oculto">
+    <header>🎯 Missões · treinamento e avaliação<button class="fechar" title="Fechar">×</button></header>
+    <div class="abasMis"><button data-aba="executar" class="ativo">Executar</button><button data-aba="editor">Editor</button><button data-aba="historico">Histórico</button></div>
+    <div id="corpoMissoes"></div>
+    <input id="arqMissao" type="file" accept=".json,application/json" class="oculto" />
+  </aside>
+  <div id="hudMissao" class="oculto"><header><span class="tit"></span><span class="rel"></span></header><div class="corpo"></div>
+    <footer><button data-h="dica">💡 Dica</button><button data-h="encerrar">Encerrar</button></footer></div>
+  <div id="perguntaMissao" class="oculto"><div class="caixa"><header>❓ Pergunta da missão</header><div class="corpo"></div></div></div>
+  <div id="relMissao" class="oculto"><div class="folha"></div><div class="botoes"><button data-r="imprimir">🖨 Imprimir / PDF</button><button data-r="csv">⤓ CSV</button><button data-r="fechar">Fechar</button></div></div>
   <div id="bannerTrip" class="oculto"><span class="msg"></span><button>Reconhecer alarme</button></div>
   <div id="legTermo" class="oculto"><b>Termografia (simulada)</b><div class="barra"></div><div class="esc"><span>20 °C</span><span>55 °C</span><span>90 °C</span></div><div class="max"></div></div>
   <div id="legZonas" class="oculto"><b>Zonas NR-10 – Anexo II</b>
@@ -81,7 +91,7 @@
       <p class="sub">Plataforma Interativa de Treinamento e Operação de Subestações</p>
       <div class="grade">
         <div class="cartao sel" data-modo="livre"><span class="ic">⚡</span><b>MODO OPERAÇÃO LIVRE</b><small>Manobras individuais de chaves e disjuntores em AT (69 kV) e MT (23,1 kV), intertravamentos lógicos e supervisório SCADA em tempo real.</small><i>SELECIONADO</i></div>
-        <div class="cartao" data-modo="treino"><span class="ic">🎓</span><b>TREINAMENTO &amp; CENÁRIOS</b><small>Abre com o painel de cenários guiados: transferência de carga TR-2 → TR-1, LOTO e simulação de trip.</small><i>SELECIONADO</i></div>
+        <div class="cartao" data-modo="treino"><span class="ic">🎓</span><b>TREINAMENTO &amp; CENÁRIOS</b><small>Cenários guiados (transferência TR-2 → TR-1, LOTO, trip) e 🎯 Missões com nota do treinando, editor de missões e histórico.</small><i>SELECIONADO</i></div>
         <div class="cartao" data-modo="termo"><span class="ic">🌡️</span><b>INSPEÇÃO TERMOGRAFIA (FLIR)</b><small>Inicia com a visão termográfica Ironbow e a telemetria de temperatura ativadas.</small><i>SELECIONADO</i></div>
         <div class="cartao" data-modo="nr10"><span class="ic">🦺</span><b>SEGURANÇA NR-10 &amp; PEDESTRE</b><small>Primeira pessoa no pátio com as zonas de risco (0,90 m / 0,56 m) e controlada (1,90 m / 1,56 m) da NR-10 visíveis.</small><i>SELECIONADO</i></div>
       </div>
@@ -135,6 +145,7 @@
     <button id="btEtiquetas" title="Mostrar / ocultar as etiquetas de estado dos equipamentos"><span class="ic">🏷️</span><span>Etiquetas</span></button>
     <button id="btScada" title="Supervisório SCADA: unifilar interativo, telemetria e registro de eventos (SOE)"><span class="ic">📟</span><span>SCADA</span></button>
     <button id="btCenarios" title="Cenários de treinamento e simulação de falha / trip"><span class="ic">🎓</span><span>Cenários</span></button>
+    <button id="btMissoes" title="Missões: executar com avaliação do treinando, editor de missões (sem programar) e histórico de notas"><span class="ic">🎯</span><span>Missões</span></button>
     <button id="btTermo" title="Termografia (FLIR): temperatura conforme a corrente"><span class="ic">🌡️</span><span>Termografia</span></button>
     <button id="btClima" title="Chuva e drenagem: clima, canaletas, bacias de contenção e SAO"><span class="ic">🌧</span><span>Chuva</span></button>
     <button id="btZonas" title="Zonas NR-10 (Anexo II): risco (vermelho) e controlada (amarelo) em volta das partes energizadas"><span class="ic">🦺</span><span>Zona NR-10</span></button>

@@ -1614,7 +1614,7 @@ async function operar(id, acao) {
   if ((acao === 'abrir') === !e.fechado) return true;               // já está na posição
   if (ocupado) { alerta('Aguarde: há uma manobra em andamento.', 'info'); return false; }
   const v = valida(id, acao);
-  if (!v.ok) { alerta(v.msg, v.tipo === 'carga' ? 'aviso' : 'erro'); bip(); registraEvento(`${id} (${acao}) bloqueado: ${v.msg}`, 'BLOQUEIO'); return false; }
+  if (!v.ok) { alerta(v.msg, v.tipo === 'carga' ? 'aviso' : 'erro'); bip(); registraEvento(`${id} (${acao}) bloqueado: ${v.msg}`, 'BLOQUEIO'); missaoBloqueio(id, acao, v); return false; }
   ocupado = true; selecionaVao(e.vao, false);
   try {
     if (e.tipo === 'DJ') await manobraDJ(e, acao);
@@ -1624,6 +1624,7 @@ async function operar(id, acao) {
       if (e.tipo === 'SL' && acao === 'abrir') await sobeTerraAuto(e);
     }
   } finally { ocupado = false; recalcula(); }
+  missaoManobra(id, acao);
   return true;
 }
 async function manobraDJ(e, acao) {
@@ -3650,8 +3651,400 @@ addEventListener('keydown', (ev) => { if (ev.code === 'KeyE' && modo === 'caminh
 function preparaOperador() { if (!OP.grupo) { criaOperador(); criaBracosFP(); desenhaFolhaOM({ num: 'OM-CLA-2026/—', id: '—', vao: '—', passos: ['Aguardando a próxima manobra'] }); } posicionaOperadorInicial(); }
 function animaEtapa9(dt) { if (!OP.grupo) return; atualizaOperadorPe(); animaOperador(dt); atualizaPromptOp(dt); }
 
+// ================================================================ ETAPA 10 – MISSÕES (EDITOR ESTILO "STUDIO") E AVALIAÇÃO DO TREINANDO
+// O instrutor monta a missão sem programar: grava as manobras executando-as no pátio / SCADA / painel, ou adiciona
+// passos (manobra, checagem automática, pergunta, falha a injetar). A missão é um JSON (importa / exporta).
+// Na execução, cada passo vale pontos; manobra fora de sequência, bloqueio por intertravamento, dica pedida e tempo
+// acima do alvo descontam. Nota 0–10 (aprovado ≥ 7), relatório imprimível (PDF) / CSV e histórico no navegador.
+const FORMATO_MIS = 'SE69-missao', VERSAO_MIS = 1;
+const PEN = { foraSeq: 5, bloqueio: 5, dica: 2, minuto: 1, maxTempo: 10 };
+const PTS = { manobra: 10, checagem: 5, pergunta: 10, falha: 0 };
+const CHECAGENS = [
+  { id: 'reconhecer', txt: 'Alarme de trip reconhecido pelo operador', fn: () => !!ultimoTrip && !alarmeAtivo },
+  { id: 'fonte:TR-1', txt: 'Barras P1 e P2 (23,1 kV) alimentadas pelo TR-1', fn: () => trDoNo('BP1') === 'TR-1' && TOPO.estadoNo('BP1') === 'ENERGIZADO' && TOPO.estadoNo('BP2') === 'ENERGIZADO' },
+  { id: 'fonte:TR-2', txt: 'Barras P1 e P2 (23,1 kV) alimentadas pelo TR-2', fn: () => trDoNo('BP1') === 'TR-2' && TOPO.estadoNo('BP1') === 'ENERGIZADO' && TOPO.estadoNo('BP2') === 'ENERGIZADO' },
+  { id: 'cargas', txt: 'Todos os alimentadores com carga energizados', fn: () => alimsComCarga().every((k) => TOPO.estadoNo(k) === 'ENERGIZADO') },
+  { id: 'terra:SL-01', txt: 'Lâmina de terra da SL-01 fechada (trecho aterrado)', fn: () => !!ELEM['SL-01']?.terra },
+  { id: 'terra:SL-02', txt: 'Lâmina de terra da SL-02 fechada (bay de LT aterrado)', fn: () => !!ELEM['SL-02']?.terra },
+  { id: 'isolar:TR-2', txt: 'Área de manutenção do TR-2 delimitada (NR-10)', fn: () => areasIsoladas.has('TR-2') },
+  { id: 'isolar:TR-1', txt: 'Área de manutenção do TR-1 delimitada (NR-10)', fn: () => areasIsoladas.has('TR-1') },
+  { id: 'linha:desl', txt: 'LT 69 kV desligada na outra ponta (COS)', fn: () => !linhaRemota },
+  { id: 'linha:lig', txt: 'LT 69 kV religada na outra ponta (COS)', fn: () => linhaRemota },
+  { id: 'semDefeito', txt: 'Nenhum defeito ativo (trecho com falta isolado)', fn: () => defeitos.size === 0 },
+];
+for (const n of ['LINHA', 'B69', 'TR01H', 'TR01X', 'TR02H', 'TR02X', 'BP1', 'BP2', 'BT1', 'BT2', ...VAOS.filter((v) => v.alim).map((v) => v.id)]) {
+  CHECAGENS.push({ id: `desen:${n}`, txt: `Desenergizado: ${nomeNo(n)}`, fn: () => TOPO.estadoNo(n) !== 'ENERGIZADO' && TOPO.estadoNo(n) !== 'CURTO' });
+  CHECAGENS.push({ id: `energ:${n}`, txt: `Energizado: ${nomeNo(n)}`, fn: () => TOPO.estadoNo(n) === 'ENERGIZADO' });
+}
+const checagem = (id) => CHECAGENS.find((c) => c.id === id);
+const FALHAS = [...Object.keys(DJ_ALIM).filter((k) => k !== 'RL07').map((k) => ({ id: k, txt: `Curto-circuito no alimentador ${NOME_ALIM[k]}` })),
+  { id: 'TR-2', txt: 'Alarme crítico no TR-2 (Buchholz)' }, { id: 'TR-1', txt: 'Alarme crítico no TR-1 (Buchholz)' }];
+const txtFalha = (id) => FALHAS.find((f) => f.id === id)?.txt || id;
+function txtManobra(id, acao) {
+  const e = ELEM[id]; if (!e) return `${acao} ${id}`;
+  return `${acao === 'abrir' ? 'Abrir' : 'Fechar'} ${COD[id] ? COD[id] + ' · ' : ''}${id} – ${TIPO_TXT[e.tipo] || e.tipo} (${VAOS.find((v) => v.id === e.vao)?.nome || e.vao})`;
+}
+const M = (tipo, x) => ({ tipo, pontos: PTS[tipo], ...x });
+const man = (elem, acao, dica) => M('manobra', { elem, acao, txt: txtManobra(elem, acao), dica });
+const chk = (cond, txt) => M('checagem', { cond, txt: txt || checagem(cond)?.txt || cond });
+const perg = (txt, opcoes, correta, explica) => M('pergunta', { txt, opcoes, correta, explica });
+const MISSOES_BASE = [
+  { id: 'b-transf', base: true, titulo: 'Transferência de carga TR-2 → TR-1', autor: 'Base do simulador', tempoAlvoMin: 4, ordemRigida: true,
+    descricao: 'Transferir as barras P1/P2 de 23,1 kV do TR-2 para o TR-1 sem paralelismo indevido.',
+    passos: [chk('energ:TR02X', 'Confirmar o TR-1 energizado em vazio pelo 69 kV (SC-03 fechada, DG-05 aberto)'),
+      man('DG-02', 'abrir', 'Primeiro tire o TR-2 das barras: abra o disjuntor geral da saída 23,1 kV do TR-2.'),
+      man('DG-05', 'fechar', 'Agora alimente as barras pelo TR-1: feche o disjuntor geral do TR-1.'),
+      chk('fonte:TR-1'),
+      perg('Por que o DG-05 não pode ser fechado antes de abrir o DG-02?', ['Haveria paralelismo indevido entre TR-1 e TR-2 no barramento de 23,1 kV', 'Porque o DG-05 só fecha com a LT desligada', 'Porque a SC-03 ficaria em carga'], 0,
+        'Os dois trafos não podem operar em paralelo neste arranjo: o intertravamento bloqueia o fechamento com a barra já energizada por outra fonte.')] },
+  { id: 'b-loto', base: true, titulo: 'Isolamento e aterramento do TR-2 (LOTO)', autor: 'Base do simulador', tempoAlvoMin: 8, ordemRigida: true,
+    descricao: 'Liberar o TR-2 para manutenção: transferir a carga, abrir os disjuntores e as seccionadoras, confirmar o aterramento e delimitar a área (NR-10).',
+    passos: [man('DG-02', 'abrir'), man('DG-05', 'fechar'), man('CHMT-GTR1-R', 'abrir'), man('CHMT-GTR1-L', 'abrir'),
+      man('DJ-01', 'abrir', 'Lado 69 kV do TR-2: abra o disjuntor antes das seccionadoras.'), man('SC-01', 'abrir'), man('SL-01', 'abrir', 'Ao abrir a SL-01 a lâmina de terra sobe automaticamente se o trecho estiver morto.'),
+      chk('terra:SL-01'), chk('desen:TR01H'), chk('desen:TR01X'),
+      perg('Qual é o raio da zona de risco (NR-10, Anexo II) usado no simulador para 69 kV?', ['0,90 m', '0,56 m', '1,90 m', '3,00 m'], 0, '69 kV: zona de risco 0,90 m e zona controlada 1,90 m. Em 23,1 kV: 0,56 m e 1,56 m.'),
+      chk('isolar:TR-2', 'Delimitar a área do TR-2 (Manobras → Módulo AT TR-2 → 🚧 Isolar área de manutenção)')] },
+  { id: 'b-trip', base: true, titulo: 'Trip no TR-2 (Buchholz) e recomposição', autor: 'Base do simulador', tempoAlvoMin: 6, ordemRigida: true, falhaInicial: { alvo: 'TR-2', atrasoSeg: 2.5 },
+    descricao: 'Alarme crítico no TR-2: DJ-01 e DG-02 abrem sozinhos. Isole o trafo e recomponha as barras pelo TR-1.',
+    passos: [chk('reconhecer', 'Reconhecer o alarme na faixa vermelha de TRIP'),
+      perg('Que proteção indica defeito interno com formação de gás no óleo do transformador?', ['Relé Buchholz (63)', 'Sobrecorrente (50/51)', 'Distância (21)'], 0, 'O relé Buchholz (63) detecta gás e fluxo de óleo – defeito interno. Não se religa o trafo antes da inspeção.'),
+      man('CHMT-GTR1-R', 'abrir'), man('CHMT-GTR1-L', 'abrir'), man('SC-01', 'abrir'), man('SL-01', 'abrir'), man('DG-05', 'fechar'), chk('cargas')] },
+  { id: 'b-al21', base: true, titulo: 'Defeito no alimentador CLA21', autor: 'Base do simulador', tempoAlvoMin: 5, ordemRigida: true, falhaInicial: { alvo: 'AL21', atrasoSeg: 2.5 },
+    descricao: 'Curto no CLA21: o RL-02 abre pela proteção. Reconheça, isole o trecho com defeito e não religue sobre a falta.',
+    passos: [chk('reconhecer'),
+      perg('Qual proteção atua num curto-circuito no alimentador de 23,1 kV?', ['Sobrecorrente 50/51', 'Diferencial do trafo 87T', 'Buchholz 63'], 0, 'A falta no alimentador é eliminada pela sobrecorrente (50/51) do disjuntor do alimentador, sem desligar o trafo.'),
+      man('CHMT-AL21-L', 'abrir', 'Com o RL-02 aberto, abra as seccionadoras do CLA21: primeiro a do lado da saída.'), man('CHMT-AL21-R', 'abrir'), chk('semDefeito'),
+      perg('Com o defeito isolado, qual é a conduta correta antes de religar o CLA21?', ['Aguardar a inspeção do trecho e a autorização do COS', 'Religar o RL-02 para testar a linha', 'Fechar o by-pass CHT-AL21'], 0, 'Religar sobre falta provoca novo trip e risco à equipe. Só se religa após a inspeção e a liberação do COS.')] },
+];
+MISSOES_BASE.forEach((m) => Object.assign(m, { formato: FORMATO_MIS, versao: VERSAO_MIS }));
+const lsJSON = (k, def) => { try { return JSON.parse(localStorageSeguro(k) || 'null') ?? def; } catch { return def; } };
+const missoesUsuario = () => lsJSON('missoesSE69', []);
+const salvaMissoesUsuario = (l) => localStorageSeguro('missoesSE69', JSON.stringify(l));
+const historico = () => lsJSON('histMissoesSE69', []);
+const todasMissoes = () => [...MISSOES_BASE, ...missoesUsuario()];
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+function salvaArquivo(nome, texto, tipo = 'text/plain') {
+  const baixa = () => { const blob = new Blob([texto], { type: `${tipo};charset=utf-8` });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+  const inv = window.__TAURI__?.core?.invoke;
+  if (APP && inv) inv('salvar_relatorio', { nome, conteudo: texto }).then((c) => alerta(`Arquivo salvo em: ${c}`, 'info')).catch(() => baixa());
+  else baixa();
+}
+function validaMissao(m) {
+  if (!m || m.formato !== FORMATO_MIS) return 'arquivo não é uma missão do simulador';
+  if (!m.titulo || !Array.isArray(m.passos) || !m.passos.length) return 'missão sem título ou sem passos';
+  for (const [i, p] of m.passos.entries()) {
+    if (p.tipo === 'manobra' && (!ELEM[p.elem] || !['abrir', 'fechar'].includes(p.acao))) return `passo ${i + 1}: equipamento "${p.elem}" não existe`;
+    if (p.tipo === 'checagem' && !checagem(p.cond)) return `passo ${i + 1}: checagem "${p.cond}" desconhecida`;
+    if (p.tipo === 'pergunta' && (!(p.opcoes?.length >= 2) || !(p.correta >= 0 && p.correta < p.opcoes.length))) return `passo ${i + 1}: pergunta incompleta`;
+    if (p.tipo === 'falha' && !FALHAS.some((f) => f.id === p.alvo)) return `passo ${i + 1}: falha "${p.alvo}" desconhecida`;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- execução e avaliação
+let MIS = null;            // missão em andamento
+let ED = null;             // missão no editor
+let abaMis = 'executar', ultimoResultado = null;
+function iniciaMissao(m, aluno, modo) {
+  const erro = validaMissao(m); if (erro) { alerta(`Missão inválida: ${erro}`, 'erro'); return; }
+  if (ED?.gravando) paraGravacao();
+  cenarioAtivo = null; renderCenarios();
+  resetEstado(); ultimoTrip = null;
+  MIS = { m: JSON.parse(JSON.stringify(m)), aluno: aluno || 'Treinando', modo, t0: performance.now(), inicio: new Date(), i: 0,
+    st: m.passos.map(() => ({ feito: false, pts: 0, t: null, obs: '' })), ocorr: [], pen: 0, dicas: 0, bloqueios: 0, foraSeq: 0, perguntaAberta: false, fim: false };
+  registraEvento(`Missão "${m.titulo}" iniciada – ${MIS.aluno} (${modo === 'avaliacao' ? 'avaliação' : 'guiada'})`, 'CENÁRIO');
+  if (m.falhaInicial?.alvo) setTimeout(() => { if (MIS && !MIS.fim && MIS.m.id === m.id) injetaFalha(m.falhaInicial.alvo); }, (m.falhaInicial.atrasoSeg ?? 2.5) * 1000);
+  $('hudMissao').classList.remove('oculto');
+  processaMissao(); renderMissoes();
+}
+function injetaFalha(alvo) {
+  const a = alvoFalha(alvo);
+  if (!a.nos.some((n) => TOPO.estadoNo(n) === 'ENERGIZADO')) { ocorrencia('info', `Falha "${txtFalha(alvo)}" não injetada: trecho já desenergizado`); return; }
+  ocorrencia('info', `Falha injetada: ${txtFalha(alvo)}`); disparaTrip(a);
+}
+function ocorrencia(tipo, txt, pen = 0) {
+  if (!MIS) return;
+  MIS.ocorr.push({ t: performance.now() - MIS.t0, tipo, txt, pen }); MIS.pen += pen;
+  if (pen) registraEvento(`Missão: ${txt} (−${pen} pts)`, 'CENÁRIO');
+}
+function creditaPasso(k, obs = '') {
+  const s = MIS.st[k], p = MIS.m.passos[k];
+  s.feito = true; s.pts = p.pontos ?? PTS[p.tipo] ?? 0; s.t = performance.now() - MIS.t0; s.obs = obs;
+  registraEvento(`Missão: passo ${k + 1} concluído – ${p.txt}`, 'CENÁRIO');
+}
+function processaMissao() {
+  if (!MIS || MIS.fim) return;
+  const P = MIS.m.passos;
+  while (MIS.i < P.length) {
+    const k = MIS.i, p = P[k], s = MIS.st[k];
+    if (s.feito) { MIS.i++; continue; }
+    if (p.tipo === 'checagem') { if (checagem(p.cond)?.fn()) { creditaPasso(k); tocaOk(); MIS.i++; continue; } break; }
+    if (p.tipo === 'falha') { injetaFalha(p.alvo); s.feito = true; s.t = performance.now() - MIS.t0; MIS.i++; continue; }
+    if (p.tipo === 'pergunta') { if (!MIS.perguntaAberta) abrePergunta(k); break; }
+    break;                                                                 // manobra: aguarda o operador
+  }
+  if (MIS.i >= P.length) return finalizaMissao('concluída');
+  atualizaHudMissao();
+}
+function missaoManobra(id, acao) {
+  if (ED?.gravando) { ED.m.passos.push(man(id, acao)); renderMissoes(); alerta(`⏺ Gravado: ${txtManobra(id, acao)}`, 'info'); }
+  if (!MIS || MIS.fim) return;
+  const P = MIS.m.passos, k = MIS.i, p = P[k];
+  if (p?.tipo === 'manobra' && p.elem === id && p.acao === acao) { creditaPasso(k); tocaOk(); MIS.i++; }
+  else {
+    const j = MIS.m.ordemRigida ? -1 : P.findIndex((q, n) => n > k && !MIS.st[n].feito && q.tipo === 'manobra' && q.elem === id && q.acao === acao);
+    if (j >= 0) creditaPasso(j, 'antecipado');
+    else { MIS.foraSeq++; ocorrencia('erro', `Manobra fora da sequência: ${txtManobra(id, acao)}`, PEN.foraSeq); alerta(`Missão: manobra fora da sequência (−${PEN.foraSeq} pts).`, 'aviso'); }
+  }
+  processaMissao();
+}
+function missaoBloqueio(id, acao, v) {
+  if (!MIS || MIS.fim) return;
+  MIS.bloqueios++; ocorrencia('erro', `Intertravamento acionado ao ${acao} ${id}: ${v.tipo === 'carga' ? 'chave em carga' : v.tipo === 'terra' ? 'fechamento sobre terra' : 'paralelismo indevido'}`, PEN.bloqueio);
+  atualizaHudMissao();
+}
+function pedeDica() {
+  if (!MIS || MIS.fim) return;
+  const p = MIS.m.passos[MIS.i]; if (!p) return;
+  const txt = p.dica || p.txt;
+  if (MIS.modo === 'avaliacao') { MIS.dicas++; ocorrencia('dica', `Dica pedida no passo ${MIS.i + 1}`, PEN.dica); }
+  alerta(`💡 ${txt}`, 'info'); atualizaHudMissao();
+}
+function abrePergunta(k) {
+  const p = MIS.m.passos[k]; MIS.perguntaAberta = true;
+  if (modo === 'caminhada') { try { walk.unlock(); } catch {} }
+  const box = $('perguntaMissao'), corpo = box.querySelector('.corpo');
+  corpo.innerHTML = `<p class="q">${esc(p.txt)}</p><div class="ops">${p.opcoes.map((o, n) => `<button data-op="${n}">${String.fromCharCode(65 + n)}) ${esc(o)}</button>`).join('')}</div><div class="resp"></div>`;
+  box.classList.remove('oculto');
+  corpo.onclick = (ev) => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.seguir !== undefined) { box.classList.add('oculto'); MIS.perguntaAberta = false; MIS.i = Math.max(MIS.i, k + 1); processaMissao(); return; }
+    if (b.dataset.op === undefined || corpo.dataset.resp) return;
+    corpo.dataset.resp = '1';
+    const n = +b.dataset.op, certo = n === p.correta;
+    corpo.querySelectorAll('[data-op]').forEach((x) => { x.disabled = true; if (+x.dataset.op === p.correta) x.classList.add('certa'); });
+    if (certo) { creditaPasso(k, `resposta ${String.fromCharCode(65 + n)}`); tocaOk(); }
+    else { b.classList.add('errada'); const s = MIS.st[k]; s.feito = true; s.pts = 0; s.t = performance.now() - MIS.t0; s.obs = `resposta ${String.fromCharCode(65 + n)} (incorreta)`; ocorrencia('erro', `Pergunta ${k + 1} respondida errado`); bip(); }
+    corpo.querySelector('.resp').innerHTML = `<p class="${certo ? 'ok' : 'nok'}">${certo ? '✔ Correto.' : `✘ Incorreto. Resposta certa: ${String.fromCharCode(65 + p.correta)}.`}</p>${p.explica ? `<p class="exp">${esc(p.explica)}</p>` : ''}<button data-seguir>Continuar ›</button>`;
+  };
+  delete corpo.dataset.resp;
+}
+function resultadoMissao(motivo) {
+  const P = MIS.m.passos, dur = performance.now() - MIS.t0;
+  const max = P.reduce((a, p) => a + (p.tipo === 'falha' ? 0 : (p.pontos ?? PTS[p.tipo] ?? 0)), 0) || 1;
+  const obt = MIS.st.reduce((a, s) => a + (s.pts || 0), 0);
+  const alvo = MIS.m.tempoAlvoMin || 0, minExc = alvo ? Math.max(0, Math.ceil(dur / 60000 - alvo)) : 0;
+  const penTempo = Math.min(PEN.maxTempo, minExc * PEN.minuto);
+  const liquido = Math.max(0, obt - MIS.pen - penTempo);
+  const nota = Math.round((liquido / max) * 100) / 10;
+  return { id: `${Date.now()}`, missaoId: MIS.m.id, titulo: MIS.m.titulo, aluno: MIS.aluno, modo: MIS.modo, inicio: MIS.inicio.toISOString(), duracaoMs: Math.round(dur), motivo,
+    max, obtidos: obt, penalidades: MIS.pen, penTempo, tempoAlvoMin: alvo, nota, aprovado: nota >= 7 && motivo === 'concluída',
+    erros: MIS.ocorr.filter((o) => o.tipo === 'erro').length, bloqueios: MIS.bloqueios, foraSeq: MIS.foraSeq, dicas: MIS.dicas,
+    passos: P.map((p, n) => ({ n: n + 1, tipo: p.tipo, txt: p.txt, pontos: p.tipo === 'falha' ? 0 : (p.pontos ?? PTS[p.tipo]), obtidos: MIS.st[n].pts, feito: MIS.st[n].feito, t: MIS.st[n].t, obs: MIS.st[n].obs })),
+    ocorrencias: MIS.ocorr.map((o) => ({ ...o, t: Math.round(o.t) })) };
+}
+function finalizaMissao(motivo) {
+  if (!MIS || MIS.fim) return;
+  MIS.fim = true;
+  const r = resultadoMissao(motivo); ultimoResultado = r;
+  const h = historico(); h.unshift(r); localStorageSeguro('histMissoesSE69', JSON.stringify(h.slice(0, 300)));
+  registraEvento(`Missão "${r.titulo}" ${motivo} – ${r.aluno}: nota ${fmt(r.nota, 1)} (${r.aprovado ? 'APROVADO' : 'NÃO APROVADO'})`, 'CENÁRIO');
+  $('hudMissao').classList.add('oculto'); $('perguntaMissao').classList.add('oculto');
+  if (motivo === 'concluída') { tocaOk(); }
+  MIS = null; mostraRelatorio(r); renderMissoes();
+}
+function atualizaHudMissao() {
+  const hud = $('hudMissao'); if (!MIS || MIS.fim) { hud.classList.add('oculto'); return; }
+  const P = MIS.m.passos, k = Math.min(MIS.i, P.length - 1), p = P[k];
+  const obt = MIS.st.reduce((a, s) => a + (s.pts || 0), 0);
+  hud.querySelector('.tit').textContent = `🎯 ${MIS.m.titulo}`;
+  hud.querySelector('.rel').textContent = `⏱ ${mmss(performance.now() - MIS.t0)}${MIS.m.tempoAlvoMin ? ` / ${MIS.m.tempoAlvoMin}:00` : ''}`;
+  const guiado = MIS.modo !== 'avaliacao';
+  let h = `<div class="meta"><span>${esc(MIS.aluno)} · ${guiado ? 'guiada' : 'avaliação'}</span><span>Passo ${Math.min(MIS.i + 1, P.length)}/${P.length}</span><span>${obt} pts${MIS.pen ? ` · −${MIS.pen}` : ''}</span></div>`;
+  h += `<div class="barraMis"><i style="width:${(MIS.st.filter((s) => s.feito).length / P.length) * 100}%"></i></div>`;
+  if (guiado) h += `<ol>${P.map((q, n) => `<li class="${MIS.st[n].feito ? (MIS.st[n].pts || q.tipo === 'falha' ? 'ok' : 'nok') : n === MIS.i ? 'atual' : ''}">${{ manobra: '⚡', checagem: '✔', pergunta: '❓', falha: '💥' }[q.tipo]} ${esc(q.txt)}</li>`).join('')}</ol>`;
+  else h += `<p class="obj">${esc(MIS.m.descricao || '')}</p><p class="atualAv">${p.tipo === 'pergunta' ? '❓ Responda à pergunta' : p.tipo === 'checagem' ? '✔ Aguardando a condição do sistema' : '⚡ Execute a próxima manobra'} · use 💡 Dica se precisar (−${PEN.dica} pts)</p>`;
+  if (MIS.ocorr.length) { const o = MIS.ocorr[MIS.ocorr.length - 1]; h += `<p class="ult ${o.tipo}">${esc(o.txt)}${o.pen ? ` (−${o.pen})` : ''}</p>`; }
+  hud.querySelector('.corpo').innerHTML = h;
+}
+setInterval(() => { if (MIS && !MIS.fim) { if (!MIS.perguntaAberta) processaMissao(); else atualizaHudMissao(); } }, 500);
+$('hudMissao').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.dataset.h === 'dica') pedeDica();
+  else if (b.dataset.h === 'encerrar' && MIS && confirm('Encerrar a missão agora? Os passos pendentes ficam sem nota.')) finalizaMissao('interrompida');
+});
+
+// ---------------------------------------------------------------- relatório (imprimir / PDF) e CSV
+function htmlRelatorio(r) {
+  const d = new Date(r.inicio);
+  return `<header><div><b>SE Cerro Largo 69 / 23,1 kV</b><small>Simulador operativo 3D · Relatório de avaliação</small></div><div class="nota ${r.aprovado ? 'ap' : 'rp'}">${fmt(r.nota, 1)}<small>${r.aprovado ? 'APROVADO' : 'NÃO APROVADO'}</small></div></header>
+  <table class="cab"><tr><td>Treinando</td><td><b>${esc(r.aluno)}</b></td><td>Missão</td><td><b>${esc(r.titulo)}</b></td></tr>
+  <tr><td>Data</td><td>${d.toLocaleString('pt-BR')}</td><td>Modo</td><td>${r.modo === 'avaliacao' ? 'Avaliação (passos ocultos)' : 'Guiada (passos visíveis)'}</td></tr>
+  <tr><td>Duração</td><td>${mmss(r.duracaoMs)}${r.tempoAlvoMin ? ` (alvo ${r.tempoAlvoMin} min)` : ''}</td><td>Situação</td><td>${r.motivo === 'concluída' ? 'Concluída' : 'Interrompida'}</td></tr></table>
+  <table class="res"><tr><td>Pontos obtidos</td><td>${r.obtidos} / ${r.max}</td><td>Fora de sequência</td><td>${r.foraSeq} (−${r.foraSeq * PEN.foraSeq})</td></tr>
+  <tr><td>Bloqueios (intertravamento)</td><td>${r.bloqueios} (−${r.bloqueios * PEN.bloqueio})</td><td>Dicas pedidas</td><td>${r.dicas} (−${r.dicas * PEN.dica})</td></tr>
+  <tr><td>Tempo acima do alvo</td><td>−${r.penTempo}</td><td>Nota (0–10)</td><td><b>${fmt(r.nota, 1)}</b> · aprovação ≥ 7,0</td></tr></table>
+  <h3>Passos</h3><table class="pas"><tr><th>#</th><th>Passo</th><th>Resultado</th><th>Pts</th><th>Tempo</th></tr>
+  ${r.passos.map((p) => `<tr class="${p.tipo === 'falha' ? 'inf' : p.obtidos ? 'ok' : 'nok'}"><td>${p.n}</td><td>${{ manobra: '⚡', checagem: '✔', pergunta: '❓', falha: '💥' }[p.tipo]} ${esc(p.txt)}</td><td>${p.tipo === 'falha' ? 'falha injetada' : p.feito ? (p.obtidos ? 'correto' : 'incorreto') : 'não realizado'}${p.obs ? ` · ${esc(p.obs)}` : ''}</td><td>${p.tipo === 'falha' ? '–' : `${p.obtidos}/${p.pontos}`}</td><td>${p.t != null ? mmss(p.t) : '–'}</td></tr>`).join('')}</table>
+  ${r.ocorrencias.length ? `<h3>Ocorrências</h3><table class="oc">${r.ocorrencias.map((o) => `<tr class="${o.tipo}"><td>${mmss(o.t)}</td><td>${esc(o.txt)}</td><td>${o.pen ? `−${o.pen}` : ''}</td></tr>`).join('')}</table>` : ''}
+  <footer>Penalidades: fora de sequência −${PEN.foraSeq} · bloqueio −${PEN.bloqueio} · dica −${PEN.dica} (modo avaliação) · −${PEN.minuto} por minuto acima do alvo (máx. −${PEN.maxTempo}).<br>Simulador de treinamento – não substitui procedimentos operativos, ordens de manobra nem a análise de risco da concessionária.<div class="ass"><span>Treinando</span><span>Instrutor</span></div></footer>`;
+}
+function mostraRelatorio(r) { ultimoResultado = r; $('relMissao').querySelector('.folha').innerHTML = htmlRelatorio(r); $('relMissao').classList.remove('oculto'); }
+const csvCel = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+function csvResultados(lista) {
+  const L = [['Data', 'Treinando', 'Missão', 'Modo', 'Situação', 'Duração (mm:ss)', 'Pontos', 'Máximo', 'Penalidades', 'Penal. tempo', 'Nota', 'Aprovado', 'Fora de sequência', 'Bloqueios', 'Dicas'].map(csvCel).join(';')];
+  for (const r of lista) L.push([new Date(r.inicio).toLocaleString('pt-BR'), r.aluno, r.titulo, r.modo === 'avaliacao' ? 'avaliação' : 'guiada', r.motivo, mmss(r.duracaoMs), r.obtidos, r.max, r.penalidades, r.penTempo, fmt(r.nota, 1), r.aprovado ? 'sim' : 'não', r.foraSeq, r.bloqueios, r.dicas].map(csvCel).join(';'));
+  return '\ufeff' + L.join('\r\n');
+}
+function csvDetalhe(r) {
+  const L = [csvResultados([r]).slice(1), '', ['#', 'Tipo', 'Passo', 'Resultado', 'Pontos', 'Máximo', 'Tempo'].map(csvCel).join(';')];
+  for (const p of r.passos) L.push([p.n, p.tipo, p.txt, p.tipo === 'falha' ? 'falha injetada' : p.feito ? (p.obtidos ? 'correto' : 'incorreto') : 'não realizado', p.obtidos, p.pontos, p.t != null ? mmss(p.t) : ''].map(csvCel).join(';'));
+  L.push('', ['Tempo', 'Ocorrência', 'Penalidade'].map(csvCel).join(';'));
+  for (const o of r.ocorrencias) L.push([mmss(o.t), o.txt, o.pen || ''].map(csvCel).join(';'));
+  return '\ufeff' + L.join('\r\n');
+}
+const nomeArqR = (r) => `Avaliacao_${(r.aluno || 'treinando').replace(/[^\w-]+/g, '_')}_${new Date(r.inicio).toISOString().slice(0, 16).replace(/[:T]/g, '-')}`;
+$('relMissao').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b || !ultimoResultado) return;
+  if (b.dataset.r === 'fechar') $('relMissao').classList.add('oculto');
+  else if (b.dataset.r === 'csv') salvaArquivo(nomeArqR(ultimoResultado) + '.csv', csvDetalhe(ultimoResultado), 'text/csv');
+  else if (b.dataset.r === 'imprimir') { document.body.classList.add('imprimindoRel'); setTimeout(() => { window.print(); setTimeout(() => document.body.classList.remove('imprimindoRel'), 500); }, 50); }
+});
+
+// ---------------------------------------------------------------- editor de missões
+function novaMissao() { return { formato: FORMATO_MIS, versao: VERSAO_MIS, id: null, titulo: '', descricao: '', autor: '', tempoAlvoMin: 5, ordemRigida: true, falhaInicial: null, passos: [] }; }
+function editaMissao(m) { ED = { m: JSON.parse(JSON.stringify(m)), gravando: false }; if (ED.m.base) { ED.m.base = false; ED.m.id = null; ED.m.titulo += ' (cópia)'; ED.m.autor = ''; } abaMis = 'editor'; renderMissoes(); }
+function paraGravacao() { if (!ED) return; ED.gravando = false; registraEvento('Editor de missões: gravação de manobras encerrada', 'SISTEMA'); }
+function salvaEditor() {
+  const m = ED.m; m.titulo = m.titulo.trim();
+  if (!m.titulo) { alerta('Dê um título à missão.', 'aviso'); return false; }
+  if (!m.passos.length) { alerta('A missão precisa de pelo menos um passo.', 'aviso'); return false; }
+  if (!m.id) m.id = `u-${Date.now()}`;
+  m.alterada = new Date().toISOString();
+  const l = missoesUsuario().filter((x) => x.id !== m.id); l.push(JSON.parse(JSON.stringify(m))); salvaMissoesUsuario(l);
+  alerta(`Missão "${m.titulo}" salva.`, 'info'); renderMissoes(); return true;
+}
+const opElems = () => Object.values(ELEM).sort((a, b) => VAOS.findIndex((v) => v.id === a.vao) - VAOS.findIndex((v) => v.id === b.vao)).map((e) => `<option value="${e.id}">${COD[e.id] ? COD[e.id] + ' · ' : ''}${e.id} – ${VAOS.find((v) => v.id === e.vao)?.nome || e.vao}</option>`).join('');
+function renderEditor() {
+  if (!ED) ED = { m: novaMissao(), gravando: false };
+  const m = ED.m;
+  let h = `<div class="ed"><label>Título<input data-f="titulo" value="${esc(m.titulo)}" placeholder="Ex.: Manutenção no DJ-02 da LT"></label>
+  <label>Objetivo / descrição<textarea data-f="descricao" rows="2" placeholder="O que o treinando deve alcançar">${esc(m.descricao)}</textarea></label>
+  <div class="linha2"><label>Autor<input data-f="autor" value="${esc(m.autor)}"></label><label>Tempo alvo (min)<input data-f="tempoAlvoMin" type="number" min="0" max="120" value="${m.tempoAlvoMin ?? 0}"></label></div>
+  <div class="linha2"><label>Falha no início<select data-f="falhaInicial"><option value="">nenhuma</option>${FALHAS.map((f) => `<option value="${f.id}" ${m.falhaInicial?.alvo === f.id ? 'selected' : ''}>${f.txt}</option>`).join('')}</select></label>
+  <label class="chk"><input data-f="ordemRigida" type="checkbox" ${m.ordemRigida ? 'checked' : ''}> Ordem obrigatória</label></div>`;
+  h += `<h4>Passos (${m.passos.length})</h4><ol class="passosEd">${m.passos.map((p, n) => `<li><span>${{ manobra: '⚡', checagem: '✔', pergunta: '❓', falha: '💥' }[p.tipo]} ${esc(p.txt)}${p.tipo !== 'falha' ? ` <small>${p.pontos ?? PTS[p.tipo]} pts</small>` : ''}</span><span class="bts"><button data-e="sobe" data-n="${n}" title="Subir">↑</button><button data-e="desce" data-n="${n}" title="Descer">↓</button><button data-e="del" data-n="${n}" title="Excluir">✕</button></span></li>`).join('') || '<p class="nota">Nenhum passo ainda. Grave as manobras ou adicione abaixo.</p>'}</ol>`;
+  h += `<div class="grav"><button data-e="gravar" class="${ED.gravando ? 'verm' : ''}">${ED.gravando ? '⏹ Parar gravação' : '⏺ Gravar manobras (executando no pátio / SCADA)'}</button></div>
+  <details open><summary>＋ Manobra</summary><select id="edElem">${opElems()}</select><div class="linha2"><select id="edAcao"><option value="abrir">Abrir</option><option value="fechar">Fechar</option></select><input id="edDicaM" placeholder="Dica (opcional)"></div><button data-e="addMan">Adicionar manobra</button></details>
+  <details><summary>＋ Checagem automática do sistema</summary><select id="edChk">${CHECAGENS.map((c) => `<option value="${c.id}">${esc(c.txt)}</option>`).join('')}</select><button data-e="addChk">Adicionar checagem</button></details>
+  <details><summary>＋ Pergunta</summary><textarea id="edPerg" rows="2" placeholder="Enunciado"></textarea>${[0, 1, 2, 3].map((n) => `<label class="op"><input type="radio" name="edCorreta" value="${n}" ${n === 0 ? 'checked' : ''}><input id="edOp${n}" placeholder="Alternativa ${String.fromCharCode(65 + n)}${n > 1 ? ' (opcional)' : ''}"></label>`).join('')}<input id="edExp" placeholder="Explicação mostrada após responder (opcional)"><small class="nota">Marque a alternativa correta.</small><button data-e="addPerg">Adicionar pergunta</button></details>
+  <details><summary>＋ Falha durante a missão</summary><select id="edFalha">${FALHAS.map((f) => `<option value="${f.id}">${f.txt}</option>`).join('')}</select><button data-e="addFalha">Adicionar falha</button></details>
+  <div class="acoesEd"><button data-e="salvar" class="verde">💾 Salvar</button><button data-e="testar">▶ Testar</button><button data-e="exportar">⤓ Exportar JSON</button><button data-e="nova">Nova</button></div></div>`;
+  return h;
+}
+function renderExecutar() {
+  const ult = localStorageSeguro('alunoMis') || '';
+  let h = `<div class="exe"><div class="linha2"><label>Treinando<input id="misAluno" value="${esc(ult)}" placeholder="Nome do treinando"></label>
+  <label>Modo<select id="misModo"><option value="guiado">Guiada (passos visíveis)</option><option value="avaliacao">Avaliação (passos ocultos)</option></select></label></div>`;
+  if (MIS && !MIS.fim) h += `<p class="emCurso">Em andamento: <b>${esc(MIS.m.titulo)}</b> · ${esc(MIS.aluno)}</p>`;
+  h += todasMissoes().map((m) => `<div class="mis ${m.base ? 'base' : ''}"><b>${esc(m.titulo)}</b><p>${esc(m.descricao || '')}</p>
+    <small>${m.passos.length} passos · alvo ${m.tempoAlvoMin || '–'} min${m.falhaInicial ? ` · falha: ${esc(txtFalha(m.falhaInicial.alvo))}` : ''} · ${m.base ? 'base' : esc(m.autor || 'instrutor')}</small>
+    <div class="bts"><button data-x="iniciar" data-id="${m.id}" class="verde">▶ Iniciar</button><button data-x="editar" data-id="${m.id}">${m.base ? 'Duplicar e editar' : 'Editar'}</button>${m.base ? '' : `<button data-x="excluir" data-id="${m.id}">Excluir</button>`}</div></div>`).join('');
+  h += `<div class="acoesEd"><button data-x="importar">⤒ Importar missão (JSON)</button><button data-x="novaM">＋ Nova missão</button></div></div>`;
+  return h;
+}
+function renderHistorico() {
+  const hs = historico();
+  if (!hs.length) return '<p class="nota">Nenhuma avaliação registrada neste computador.</p>';
+  const media = hs.reduce((a, r) => a + r.nota, 0) / hs.length;
+  return `<p class="nota">${hs.length} avaliação(ões) · média ${fmt(media, 1)} · aprovados ${hs.filter((r) => r.aprovado).length}</p><table class="hist"><tr><th>Data</th><th>Treinando</th><th>Missão</th><th>Nota</th><th></th></tr>
+  ${hs.map((r) => `<tr class="${r.aprovado ? 'ok' : 'nok'}"><td>${new Date(r.inicio).toLocaleDateString('pt-BR')}</td><td>${esc(r.aluno)}</td><td>${esc(r.titulo)}</td><td><b>${fmt(r.nota, 1)}</b></td><td><button data-hh="${r.id}">Ver</button></td></tr>`).join('')}</table>
+  <div class="acoesEd"><button data-x="csvHist">⤓ Exportar histórico (CSV)</button><button data-x="limpaHist">Limpar histórico</button></div>`;
+}
+function renderMissoes() {
+  const p = $('corpoMissoes'); if (!p || $('painelMissoes').classList.contains('oculto')) return;
+  $('painelMissoes').querySelectorAll('.abasMis button').forEach((b) => b.classList.toggle('ativo', b.dataset.aba === abaMis));
+  p.innerHTML = abaMis === 'executar' ? renderExecutar() : abaMis === 'editor' ? renderEditor() : renderHistorico();
+}
+$('painelMissoes').addEventListener('input', (ev) => {
+  const f = ev.target.dataset.f; if (!f || !ED) return;
+  const m = ED.m, t = ev.target;
+  if (f === 'tempoAlvoMin') m.tempoAlvoMin = Math.max(0, +t.value || 0);
+  else if (f === 'ordemRigida') m.ordemRigida = t.checked;
+  else if (f === 'falhaInicial') m.falhaInicial = t.value ? { alvo: t.value, atrasoSeg: 2.5 } : null;
+  else m[f] = t.value;
+});
+$('painelMissoes').addEventListener('change', (ev) => { if (ev.target.id === 'misAluno') localStorageSeguro('alunoMis', ev.target.value.trim()); });
+$('painelMissoes').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.classList.contains('fechar')) { $('painelMissoes').classList.add('oculto'); $('btMissoes').classList.remove('ativo'); return; }
+  if (b.dataset.aba) { abaMis = b.dataset.aba; renderMissoes(); return; }
+  const x = b.dataset.x, e = b.dataset.e, n = +b.dataset.n;
+  if (b.dataset.hh) { const r = historico().find((q) => q.id === b.dataset.hh); if (r) mostraRelatorio(r); return; }
+  if (x === 'iniciar') { const m = todasMissoes().find((q) => q.id === b.dataset.id); const aluno = $('misAluno').value.trim();
+    if (!aluno) { alerta('Informe o nome do treinando.', 'aviso'); $('misAluno').focus(); return; }
+    localStorageSeguro('alunoMis', aluno);
+    if (MIS && !MIS.fim && !confirm('Há uma missão em andamento. Encerrar e iniciar outra?')) return;
+    if (MIS && !MIS.fim) finalizaMissao('interrompida');
+    $('relMissao').classList.add('oculto'); iniciaMissao(m, aluno, $('misModo').value); return; }
+  if (x === 'editar') { editaMissao(todasMissoes().find((q) => q.id === b.dataset.id)); return; }
+  if (x === 'excluir') { const m = missoesUsuario().find((q) => q.id === b.dataset.id); if (m && confirm(`Excluir a missão "${m.titulo}"?`)) { salvaMissoesUsuario(missoesUsuario().filter((q) => q.id !== m.id)); renderMissoes(); } return; }
+  if (x === 'importar') { $('arqMissao').click(); return; }
+  if (x === 'novaM') { ED = { m: novaMissao(), gravando: false }; abaMis = 'editor'; renderMissoes(); return; }
+  if (x === 'csvHist') { salvaArquivo(`Historico_avaliacoes_SE_Cerro_Largo_${new Date().toISOString().slice(0, 10)}.csv`, csvResultados(historico()), 'text/csv'); return; }
+  if (x === 'limpaHist') { if (confirm('Apagar todo o histórico de avaliações deste computador? Exporte o CSV antes, se precisar.')) { localStorageSeguro('histMissoesSE69', '[]'); renderMissoes(); } return; }
+  if (!e || !ED) return;
+  const P = ED.m.passos;
+  if (e === 'sobe' && n > 0) [P[n - 1], P[n]] = [P[n], P[n - 1]];
+  else if (e === 'desce' && n < P.length - 1) [P[n + 1], P[n]] = [P[n], P[n + 1]];
+  else if (e === 'del') P.splice(n, 1);
+  else if (e === 'addMan') P.push(man($('edElem').value, $('edAcao').value, $('edDicaM').value.trim() || undefined));
+  else if (e === 'addChk') P.push(chk($('edChk').value));
+  else if (e === 'addFalha') P.push(M('falha', { alvo: $('edFalha').value, txt: `Falha: ${txtFalha($('edFalha').value)}` }));
+  else if (e === 'addPerg') {
+    const txt = $('edPerg').value.trim(), ops = [0, 1, 2, 3].map((k) => $(`edOp${k}`).value.trim());
+    const corr = +($('painelMissoes').querySelector('input[name=edCorreta]:checked')?.value || 0);
+    const validas = ops.map((o, k) => ({ o, k })).filter((q) => q.o);
+    if (!txt || validas.length < 2 || !ops[corr]) { alerta('Pergunta: preencha o enunciado, pelo menos 2 alternativas e marque uma correta preenchida.', 'aviso'); return; }
+    P.push(perg(txt, validas.map((q) => q.o), validas.findIndex((q) => q.k === corr), $('edExp').value.trim() || undefined));
+  }
+  else if (e === 'gravar') {
+    if (ED.gravando) paraGravacao();
+    else { if (MIS && !MIS.fim) { alerta('Encerre a missão em andamento antes de gravar.', 'aviso'); return; }
+      if (P.length && !confirm('A gravação reinicia a SE no estado normal e acrescenta as manobras ao final da lista. Continuar?')) return;
+      resetEstado(); ED.gravando = true; registraEvento('Editor de missões: gravando manobras', 'SISTEMA');
+      alerta('⏺ Gravando: execute as manobras (painel Manobras, SCADA ou operador em campo). Cada manobra concluída vira um passo.', 'info'); }
+  }
+  else if (e === 'salvar') salvaEditor();
+  else if (e === 'testar') { const err = validaMissao({ ...ED.m, titulo: ED.m.titulo || 'Teste' }); if (err) { alerta(`Missão inválida: ${err}`, 'aviso'); return; }
+    if (ED.gravando) paraGravacao();
+    iniciaMissao({ ...ED.m, id: ED.m.id || 'teste', titulo: ED.m.titulo || 'Teste do editor' }, 'Teste do instrutor', 'guiado'); }
+  else if (e === 'exportar') { const err = validaMissao(ED.m); if (err) { alerta(`Missão inválida: ${err}`, 'aviso'); return; }
+    salvaArquivo(`Missao_${ED.m.titulo.replace(/[^\w-]+/g, '_')}.json`, JSON.stringify(ED.m, null, 2), 'application/json'); }
+  else if (e === 'nova') { if (!P.length || confirm('Descartar a missão em edição?')) { if (ED.gravando) paraGravacao(); ED = { m: novaMissao(), gravando: false }; } }
+  renderMissoes();
+});
+$('arqMissao').addEventListener('change', async (ev) => {
+  const f = ev.target.files?.[0]; ev.target.value = ''; if (!f) return;
+  try { const m = JSON.parse(await f.text()); const err = validaMissao(m); if (err) { alerta(`Importação recusada: ${err}.`, 'erro'); return; }
+    m.base = false; if (!m.id || MISSOES_BASE.some((b) => b.id === m.id)) m.id = `u-${Date.now()}`;
+    const l = missoesUsuario().filter((x) => x.id !== m.id); l.push(m); salvaMissoesUsuario(l);
+    alerta(`Missão "${m.titulo}" importada.`, 'info'); abaMis = 'executar'; renderMissoes();
+  } catch (e) { alerta('Não foi possível ler o arquivo: JSON inválido.', 'erro'); }
+});
+$('btMissoes').addEventListener('click', () => {
+  const on = !$('painelMissoes').classList.toggle('oculto'); $('btMissoes').classList.toggle('ativo', on);
+  if (on) { for (const [p, bt] of [['painelCenarios', 'btCenarios'], ['painelProps', 'btProps']]) { $(p).classList.add('oculto'); $(bt).classList.remove('ativo'); } trazParaFrente($('painelMissoes')); }
+  renderMissoes();
+});
+tornaMovel($('painelMissoes'), $('painelMissoes').querySelector('header'));
+tornaMovel($('hudMissao'), $('hudMissao').querySelector('header'));
+
 window.__se = { OP, posicionaOperadorInicial, testePedestre(x, y, z, ry) { modo = 'caminhada'; orbit.enabled = false; atualizaUIModo(); camera.position.set(x, y + OLHO, z); camera.lookAt(x + Math.sin(ry) * 4, y + 1.45, z + Math.cos(ry) * 4); }, iniciaManobraCampo, takeOrdemManobra, alertaSeguranca, equipamentoPerto, aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
-  get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; } };
+  get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; },
+  iniciaMissao, finalizaMissao, MISSOES_BASE, todasMissoes, get MIS() { return MIS; }, get ED() { return ED; }, validaMissao, historico, missaoManobra };
 
 
 // ---------------------------------------------------------------- hot-reload do modelo

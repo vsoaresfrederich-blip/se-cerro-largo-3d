@@ -311,3 +311,84 @@ svg.unifilar .cod.terra { fill: #ffd84d; }
 #alertaSeg footer { display: flex; justify-content: flex-end; gap: 10px; padding: 10px 16px 14px; }
 #alertaSeg footer button { border-radius: 8px; padding: 9px 16px; font: 700 14px Arial; cursor: pointer; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08); color: #e8edf2; }
 #alertaSeg footer .exec { background: #c0392b; border-color: #e74c3c; } #alertaSeg footer .exec:disabled { opacity: .4; cursor: not-allowed; }
+
+/* ===== Etapa 10 – Missões (editor + avaliação) ===== */
+#painelMissoes { width: 400px; display: flex; flex-direction: column; }
+#painelMissoes .abasMis { display: flex; gap: 4px; padding: 8px 10px 0; }
+#painelMissoes .abasMis button { flex: 1; background: rgba(255,255,255,.06); color: #c9d3dd; border: 1px solid rgba(255,255,255,.12); border-radius: 6px 6px 0 0; padding: 6px; cursor: pointer; font: inherit; }
+#painelMissoes .abasMis button.ativo { background: rgba(47,155,255,.22); border-color: var(--destaque); color: #fff; font-weight: 700; }
+#corpoMissoes { overflow-y: auto; padding: 10px 12px; font-size: 13px; flex: 1; }
+#corpoMissoes button { background: rgba(255,255,255,.07); color: #e8edf2; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+#corpoMissoes button:hover { background: rgba(255,255,255,.13); }
+#corpoMissoes button.verde { background: rgba(30,158,58,.45); border-color: #2ecc71; } #corpoMissoes button.verm { background: rgba(211,32,32,.45); border-color: #e04848; animation: piscaSvg 1s infinite; }
+#corpoMissoes label { display: flex; flex-direction: column; gap: 3px; color: #9fb0c2; font-size: 12px; margin-bottom: 8px; flex: 1; }
+#corpoMissoes label.chk { flex-direction: row; align-items: center; gap: 6px; margin-top: 18px; color: #e8edf2; }
+#corpoMissoes label.op { flex-direction: row; align-items: center; gap: 6px; margin: 4px 0; }
+#corpoMissoes input:not([type=radio]):not([type=checkbox]), #corpoMissoes select, #corpoMissoes textarea { width: 100%; background: #1b2633; color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 5px 6px; font: inherit; }
+#corpoMissoes .linha2 { display: flex; gap: 8px; }
+#corpoMissoes h4 { margin: 10px 0 6px; }
+#corpoMissoes .mis { border: 1px solid rgba(255,255,255,.1); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+#corpoMissoes .mis.base { border-left: 3px solid #4cc3ff; }
+#corpoMissoes .mis p { color: #9fb0c2; font-size: 12px; margin: 4px 0; } #corpoMissoes .mis small { color: #7f93a8; }
+#corpoMissoes .bts, #corpoMissoes .acoesEd { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+#corpoMissoes .acoesEd { border-top: 1px solid rgba(255,255,255,.1); padding-top: 8px; margin-top: 10px; }
+#corpoMissoes .emCurso { background: rgba(240,180,41,.15); border: 1px solid #f0b429; border-radius: 6px; padding: 6px 8px; }
+#corpoMissoes .nota { color: #9fb0c2; font-size: 12px; }
+#corpoMissoes .passosEd { padding-left: 20px; margin: 4px 0 8px; }
+#corpoMissoes .passosEd li { padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+#corpoMissoes .passosEd li > span:first-child { display: inline; }
+#corpoMissoes .passosEd small { color: #7fc8ff; margin-left: 4px; }
+#corpoMissoes .passosEd .bts { display: inline-flex; gap: 2px; margin: 0 0 0 6px; float: right; }
+#corpoMissoes .passosEd .bts button { padding: 0 6px; font-size: 11px; }
+#corpoMissoes details { border: 1px solid rgba(255,255,255,.1); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+#corpoMissoes details summary { cursor: pointer; font-weight: 600; margin-bottom: 4px; }
+#corpoMissoes details > select, #corpoMissoes details > textarea, #corpoMissoes details > input, #corpoMissoes details > .linha2 { margin: 4px 0; }
+#corpoMissoes .grav { margin: 6px 0; } #corpoMissoes .grav button { width: 100%; }
+#corpoMissoes table.hist { width: 100%; border-collapse: collapse; font-size: 12px; }
+#corpoMissoes table.hist td, #corpoMissoes table.hist th { padding: 4px; border-bottom: 1px solid rgba(255,255,255,.07); text-align: left; }
+#corpoMissoes table.hist tr.ok b { color: #3ddc84; } #corpoMissoes table.hist tr.nok b { color: #ff7a6e; }
+#hudMissao { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: 440px; max-height: 46vh; z-index: 30; display: flex; flex-direction: column;
+  background: rgba(15,23,34,.9); border: 1px solid #4cc3ff; border-radius: 10px; color: #e8edf2; font-size: 12px; backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+#hudMissao header { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; font-weight: 700; border-bottom: 1px solid rgba(255,255,255,.12); }
+#hudMissao header .rel { font-variant-numeric: tabular-nums; color: #ffd27a; }
+#hudMissao .corpo { padding: 6px 10px; overflow-y: auto; }
+#hudMissao .meta { display: flex; justify-content: space-between; color: #9fb0c2; }
+#hudMissao .barraMis { height: 5px; background: #2a3440; border-radius: 3px; margin: 5px 0; overflow: hidden; } #hudMissao .barraMis i { display: block; height: 100%; background: linear-gradient(90deg, #2f9bff, #3ddc84); }
+#hudMissao ol { padding-left: 18px; margin: 4px 0; } #hudMissao li { color: #8596a8; margin: 2px 0; }
+#hudMissao li.ok { color: #3ddc84; } #hudMissao li.nok { color: #ff7a6e; text-decoration: line-through; } #hudMissao li.atual { color: #fff; font-weight: 700; }
+#hudMissao .obj { color: #c9d3dd; margin: 4px 0; } #hudMissao .atualAv { color: #fff; font-weight: 600; }
+#hudMissao .ult { margin: 4px 0 0; color: #9fb0c2; } #hudMissao .ult.erro { color: #ff9a8f; } #hudMissao .ult.dica { color: #ffd27a; }
+#hudMissao footer { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 10px; border-top: 1px solid rgba(255,255,255,.12); }
+#hudMissao footer button { background: rgba(255,255,255,.08); color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
+#perguntaMissao { position: fixed; inset: 0; z-index: 62; background: rgba(4,8,14,.55); display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
+#perguntaMissao .caixa { width: min(620px, 94vw); background: #111a26; border: 2px solid #4cc3ff; border-radius: 12px; color: #e8edf2; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+#perguntaMissao header { padding: 12px 16px; font: 800 16px Arial; color: #7fd0ff; border-bottom: 1px solid rgba(255,255,255,.1); }
+#perguntaMissao .corpo { padding: 12px 16px 16px; } #perguntaMissao .q { font-size: 15px; line-height: 1.4; margin: 0 0 12px; }
+#perguntaMissao .ops { display: flex; flex-direction: column; gap: 8px; }
+#perguntaMissao button { text-align: left; background: rgba(255,255,255,.06); color: #e8edf2; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; padding: 9px 12px; cursor: pointer; font: 14px Arial; }
+#perguntaMissao button:hover:not(:disabled) { background: rgba(76,195,255,.15); border-color: #4cc3ff; }
+#perguntaMissao button.certa { background: rgba(30,158,58,.35); border-color: #2ecc71; } #perguntaMissao button.errada { background: rgba(211,32,32,.35); border-color: #e04848; }
+#perguntaMissao .resp .ok { color: #3ddc84; font-weight: 700; } #perguntaMissao .resp .nok { color: #ff7a6e; font-weight: 700; } #perguntaMissao .resp .exp { color: #c9d3dd; }
+#perguntaMissao .resp button[data-seguir] { margin-top: 8px; background: #1f6fb2; border-color: #4cc3ff; text-align: center; }
+#relMissao { position: fixed; inset: 0; z-index: 64; background: rgba(4,8,14,.7); display: flex; flex-direction: column; align-items: center; padding: 20px; overflow: auto; }
+#relMissao .folha { width: min(800px, 96vw); background: #fff; color: #111; border-radius: 6px; padding: 26px 30px; font: 13px/1.4 Arial, sans-serif; }
+#relMissao .botoes { display: flex; gap: 8px; margin-top: 12px; }
+#relMissao .botoes button { background: #1f6fb2; color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font: 700 14px Arial; cursor: pointer; } #relMissao .botoes button[data-r=fechar] { background: #555; }
+#relMissao .folha header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #1f6fb2; padding-bottom: 10px; margin-bottom: 12px; }
+#relMissao .folha header b { font-size: 18px; } #relMissao .folha header small { display: block; color: #555; }
+#relMissao .folha .nota { font: 800 34px Arial; text-align: center; padding: 6px 14px; border-radius: 8px; } #relMissao .folha .nota small { display: block; font-size: 11px; letter-spacing: .08em; }
+#relMissao .folha .nota.ap { background: #e3f6e8; color: #17803a; } #relMissao .folha .nota.rp { background: #fde7e5; color: #b3261e; }
+#relMissao .folha table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; }
+#relMissao .folha td, #relMissao .folha th { border: 1px solid #d6dbe1; padding: 4px 6px; text-align: left; vertical-align: top; }
+#relMissao .folha th { background: #eef3f8; } #relMissao .folha .cab td:nth-child(odd), #relMissao .folha .res td:nth-child(odd) { background: #f5f7fa; color: #444; width: 18%; }
+#relMissao .folha .pas tr.ok td:nth-child(3) { color: #17803a; } #relMissao .folha .pas tr.nok td:nth-child(3) { color: #b3261e; } #relMissao .folha .pas tr.inf td { color: #666; font-style: italic; }
+#relMissao .folha .oc tr.erro td { color: #b3261e; } #relMissao .folha h3 { margin: 12px 0 4px; font-size: 14px; color: #1f6fb2; }
+#relMissao .folha footer { margin-top: 14px; font-size: 11px; color: #555; } #relMissao .folha .ass { display: flex; justify-content: space-around; margin-top: 40px; }
+#relMissao .folha .ass span { border-top: 1px solid #333; padding-top: 4px; width: 38%; text-align: center; }
+@media print {
+  body.imprimindoRel > *:not(#relMissao) { display: none !important; }
+  body.imprimindoRel, body.imprimindoRel html { overflow: visible !important; height: auto !important; background: #fff !important; }
+  body.imprimindoRel #relMissao { position: static; background: none; padding: 0; overflow: visible; }
+  body.imprimindoRel #relMissao .botoes { display: none; }
+  body.imprimindoRel #relMissao .folha { width: 100%; border-radius: 0; padding: 0; }
+}
