@@ -116,6 +116,16 @@
   </div>
   <div id="tipCond" class="oculto"></div>
 
+  <aside id="painelSol" class="oculto">
+    <header>🌤 Sol e céu · Cerro Largo<button class="fechar" title="Fechar">×</button></header>
+    <div class="corpo">
+      <div class="lin"><label>Data <input type="date" data-s="data"></label><span class="hora">17:30</span></div>
+      <label>Hora <input type="range" data-s="hora" min="5" max="20" step="0.25"></label>
+      <div class="pres"><button data-p="7.5">Manhã</button><button data-p="12.5">Meio-dia</button><button data-p="17.5">Fim de tarde</button><button data-p="agora">Agora</button></div>
+      <label>Nuvens <input type="range" data-s="nuvens" min="0" max="0.85" step="0.05"></label>
+      <p class="inf"></p>
+    </div>
+  </aside>
   <div id="painelNoite" class="oculto">
     <b>Modo noite – iluminação de pátio</b>
     <div id="infoNoite"></div>
@@ -139,6 +149,7 @@
     <button id="btCamadas" title="Árvore de camadas / objetos"><span class="ic">🗂️</span><span>Camadas</span></button>
     <button id="btProps" title="Painel de propriedades"><span class="ic">ℹ️</span><span>Propriedades</span></button>
     <button id="btAudio" title="Ligar / desligar áudio"><span class="ic">🔇</span><span>Áudio</span></button>
+    <button id="btSol" title="Sol e céu reais de Cerro Largo: data, hora e nuvens"><span class="ic">🌤</span><span>Sol</span></button>
     <button id="btNoite" title="Noite: refletores ligados (EM-017 / MC-016)"><span class="ic">☀️</span><span>Noite</span></button>
     <button id="btGrama" title="Mostrar / ocultar grama"><span class="ic">🌿</span><span>Grama</span></button>
     <button id="btManobra" title="Manobras: seletor de vão AT / MT, disjuntores e chaves com intertravamento"><span class="ic">⚡</span><span>Manobras</span></button>

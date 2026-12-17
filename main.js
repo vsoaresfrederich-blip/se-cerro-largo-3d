@@ -17,6 +17,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -98,14 +99,28 @@ scene.add(sol, sol.target);
 const sky = new THREE.Mesh(new THREE.SphereGeometry(4000, 48, 24), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
   uniforms: { sol: { value: SOL_DIR.clone() }, zenite: { value: new THREE.Color(0x2f5f9a) }, meio: { value: new THREE.Color(0x8fb0cf) },
-    horizonteSol: { value: new THREE.Color(0xffc489) }, horizonteOposto: { value: new THREE.Color(0xc9c3c4) }, chao: { value: new THREE.Color(0x77735f) } },
+    horizonteSol: { value: new THREE.Color(0xffc489) }, horizonteOposto: { value: new THREE.Color(0xc9c3c4) }, chao: { value: new THREE.Color(0x77735f) },
+    nuvens: { value: 0.3 }, tempoC: { value: 0 } },
   vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }',
-  fragmentShader: `uniform vec3 sol, zenite, meio, horizonteSol, horizonteOposto, chao; varying vec3 vDir;
+  fragmentShader: `uniform vec3 sol, zenite, meio, horizonteSol, horizonteOposto, chao; uniform float nuvens, tempoC; varying vec3 vDir;
+  float hashC(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float ruidoC(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hashC(i), hashC(i + vec2(1.0, 0.0)), f.x), mix(hashC(i + vec2(0.0, 1.0)), hashC(i + vec2(1.0, 1.0)), f.x), f.y); }
+  float fbmC(vec2 p){ float s = 0.0, a = 0.5; for (int k = 0; k < 5; k++) { s += a * ruidoC(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return s; }
   void main(){
     vec3 d = normalize(vDir); float h = d.y, cs = max(dot(d, normalize(sol)), 0.0);
     vec3 hor = mix(horizonteOposto, horizonteSol, pow(cs, 2.0));
     vec3 c = h > 0.0 ? mix(hor, mix(meio, zenite, smoothstep(0.15, 0.9, h)), smoothstep(0.0, 0.35, h)) : mix(hor, chao, smoothstep(0.0, 0.08, -h));
-    c += vec3(1.0, 0.78, 0.5) * (pow(cs, 40.0) * 0.6 + pow(cs, 600.0) * 1.6);           // halo e disco solar
+    float cob = 0.0;
+    if (h > 0.0 && nuvens > 0.01) {                                                     // nuvens: camada plana projetada no céu
+      vec2 q = d.xz / (h + 0.08) * 1.6 + vec2(tempoC * 0.010, tempoC * 0.004);
+      float n = fbmC(q) * 0.85 + fbmC(q * 3.1 + 4.0) * 0.15;
+      cob = smoothstep(1.02 - nuvens, 1.02 - nuvens + 0.28, n) * smoothstep(0.0, 0.10, h) * 0.92;
+      vec3 base = mix(vec3(0.66, 0.69, 0.75), vec3(0.94, 0.94, 0.95), smoothstep(0.35, 0.95, n));
+      vec3 lit = mix(base, vec3(1.0, 0.86, 0.68), pow(cs, 6.0) * 0.6 * (1.0 - smoothstep(0.25, 0.6, sol.y)));
+      c = mix(c, lit * (0.8 + 0.35 * max(sol.y, 0.15)), cob);
+    }
+    c += vec3(1.0, 0.78, 0.5) * (pow(cs, 40.0) * 0.6 + pow(cs, 600.0) * 1.6) * (1.0 - cob * 0.85);   // halo e disco solar
     gl_FragColor = vec4(min(c, vec3(3.0)), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -274,6 +289,7 @@ async function carregaHDRI() {
 
 // classificação por palavras-chave no nome do material do Revit
 const REGRAS = [
+  ['concreto', /tijolo|alvenaria|reboco/i],          // parede corta-fogo (tijolo rebocado) – antes da regra 'ceram' da porcelana
   ['brita',    /brita|gravel|cascalho|pedra/i],
   ['grama',    /grama|grass|gramado|vegeta/i],
   ['solo',     /solo|terreno|terra|topo|soil|ground|aterro/i],
@@ -434,6 +450,7 @@ function montaModelo(raiz) {
   ajustaSombraAoPatio();
   aplicaQualidade(qualidadeEscolhida());
   marcaSombra(); iniciaMedicaoFps();
+  preparaRealismo();
   modeloPronto = true; renderMenu();
 }
 let vistaInicialFeita = false;
@@ -985,10 +1002,10 @@ function sincronizaMescla() {
 // Médio: + bloom em 1/4 de resolução, MSAA 4×, sombra 4096 suave. Alto: + oclusão ambiente (GTAO). Ultra: resolução 1,5× e GTAO fino.
 // Em todos: sombra do sol "parada" (só recalcula quando algo se move) e resolução dinâmica (segura o FPS sem travar).
 const QUALIDADES = {
-  baixo: { nome: 'Baixo', pr: 0.85, composer: false, bloom: 0,    msaa: 0, ao: 0, sombra: 2048, suave: false, grama: 0.3,  efeitos: false },
-  medio: { nome: 'Médio', pr: 1.0,  composer: true,  bloom: 0.25, msaa: 4, ao: 0, sombra: 4096, suave: true,  grama: 0.65, efeitos: true },
-  alto:  { nome: 'Alto',  pr: 1.25, composer: true,  bloom: 0.5,  msaa: 4, ao: 12, sombra: 4096, suave: true, grama: 1,    efeitos: true },
-  ultra: { nome: 'Ultra', pr: 1.5,  composer: true,  bloom: 0.5,  msaa: 4, ao: 20, sombra: 8192, suave: true, grama: 1,    efeitos: true },
+  baixo: { nome: 'Baixo', pr: 0.85, taa: false, composer: false, bloom: 0,    msaa: 0, ao: 0, sombra: 2048, suave: false, grama: 0.3,  efeitos: false },
+  medio: { nome: 'Médio', pr: 1.0,  taa: true, composer: true,  bloom: 0.25, msaa: 4, ao: 0, sombra: 4096, suave: true,  grama: 0.65, efeitos: true },
+  alto:  { nome: 'Alto',  pr: 1.25, taa: true, composer: true,  bloom: 0.5,  msaa: 4, ao: 12, sombra: 4096, suave: true, grama: 1,    efeitos: true },
+  ultra: { nome: 'Ultra', pr: 1.5,  taa: true, composer: true,  bloom: 0.5,  msaa: 4, ao: 20, sombra: 8192, suave: true, grama: 1,    efeitos: true },
 };
 const ORDEM_Q = ['baixo', 'medio', 'alto', 'ultra'];
 let leve = false, Q = QUALIDADES.alto, qualId = 'alto', escalaDin = 1;
@@ -4042,9 +4059,347 @@ $('btMissoes').addEventListener('click', () => {
 tornaMovel($('painelMissoes'), $('painelMissoes').querySelector('header'));
 tornaMovel($('hudMissao'), $('hudMissao').querySelector('header'));
 
+// ================================================================ REALISMO – PACOTE 1 (sol real, nuvens, TAA, oclusão do pátio pré-calculada, placas operativas)
+// ---------------------------------------------------------------- 1) sol e céu reais de Cerro Largo
+// Posição solar pela data/hora local (UTC−3) e coordenadas da SE; norte verdadeiro pela amarração modelo → UTM (Etapa 2T):
+// N_utm = 0,7876·x + 0,6162·y (Revit) → no Three.js (z = −y): norte = (0,7876; 0; −0,6162), leste = (0,6162; 0; 0,7876).
+const LAT_SE = -28.153944, LON_SE = -54.719484, FUSO_SE = -3;
+const NORTE3 = new THREE.Vector3(0.7876130, 0, -0.6161702), LESTE3 = new THREE.Vector3(0.6161702, 0, 0.7876130);
+const ANG_SOL0 = Math.atan2(SOL_DIR.x, SOL_DIR.z);           // direção do sol original (o HDRI foi girado para ela)
+function posicaoSolar(dataUTC) {
+  const r = Math.PI / 180, n = dataUTC.getTime() / 86400000 + 2440587.5 - 2451545.0;
+  const L = (280.460 + 0.9856474 * n) % 360, g = ((357.528 + 0.9856003 * n) % 360) * r;
+  const lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * r, eps = (23.439 - 0.0000004 * n) * r;
+  const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)), dec = Math.asin(Math.sin(eps) * Math.sin(lam));
+  const gmst = ((18.697374558 + 24.06570982441908 * n) % 24 + 24) % 24, H = (gmst * 15 + LON_SE) * r - ra, phi = LAT_SE * r;
+  const alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
+  const az = Math.atan2(-Math.sin(H), Math.tan(dec) * Math.cos(phi) - Math.sin(phi) * Math.cos(H));
+  return { alt: alt / r, az: ((az / r) % 360 + 360) % 360 };
+}
+const SOLCFG = Object.assign({ data: new Date().toISOString().slice(0, 10), hora: 17.5, nuvens: 0.3 }, lsJSON('solSE69', {}));
+const _cA = new THREE.Color(), _cB = new THREE.Color();
+const rampa = (pts, e) => { for (let i = 1; i < pts.length; i++) if (e <= pts[i][0]) { const [e0, a] = pts[i - 1], [e1, b] = pts[i]; return _cA.set(a).lerp(_cB.set(b), THREE.MathUtils.clamp((e - e0) / (e1 - e0), 0, 1)).clone(); } return new THREE.Color(pts[pts.length - 1][1]); };
+const rumo = (az) => ['N', 'NNE', 'NE', 'ENE', 'L', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'][Math.round(az / 22.5) % 16];
+let infoSol = null;
+function aplicaSol() {
+  const [a, m, d] = SOLCFG.data.split('-').map(Number), h = Math.floor(SOLCFG.hora), mi = Math.round((SOLCFG.hora - h) * 60);
+  const p = posicaoSolar(new Date(Date.UTC(a, m - 1, d, h - FUSO_SE, mi)));
+  const e = Math.max(p.alt, 2.5), er = e * Math.PI / 180, azr = p.az * Math.PI / 180;      // abaixo de 2,5° mantém um crepúsculo claro
+  SOL_DIR.copy(LESTE3).multiplyScalar(Math.sin(azr) * Math.cos(er)).addScaledVector(NORTE3, Math.cos(azr) * Math.cos(er)).add(_v.set(0, Math.sin(er), 0)).normalize();
+  infoSol = { ...p, e };
+  const u = sky.material.uniforms; u.sol.value.copy(SOL_DIR); u.nuvens.value = SOLCFG.nuvens;
+  // cores: sol baixo dourado → sol alto branco; céu de fim de tarde → azul de meio-dia
+  const cores = {
+    horizonteSol: rampa([[0, 0xff9a52], [12, 0xffc489], [35, 0xe9e6dc], [70, 0xdbe6ef]], e),
+    horizonteOposto: rampa([[0, 0xb9a9b0], [12, 0xc9c3c4], [40, 0xc4d3e2]], e),
+    meio: rampa([[0, 0x8fa4bf], [15, 0x8fb0cf], [45, 0x7fa9d8]], e),
+    zenite: rampa([[0, 0x2a4f82], [15, 0x2f5f9a], [50, 0x2a64b4]], e),
+  };
+  const corSol = rampa([[0, 0xff9a4d], [8, 0xffc07a], [18, 0xffd9ae], [40, 0xfff0dc], [70, 0xfff6ec]], e);
+  const iSol = 3.2 * (0.55 + 0.45 * THREE.MathUtils.smoothstep(e, 2.5, 14)) * (1 + 0.15 * THREE.MathUtils.smoothstep(e, 20, 60));
+  const fog = rampa([[0, 0xd2b597], [15, 0xd9c3a6], [40, 0xc9d2da]], e);
+  if (!noite) {
+    for (const k in cores) u[k].value.copy(cores[k]);
+    sol.color.copy(corSol); sol.intensity = iSol; scene.fog.color.copy(fog);
+  }
+  if (salvoDia) { salvoDia.sol = iSol; salvoDia.fog = fog.getHex(); }
+  if (baseClima) { for (const k in cores) baseClima.sky[k]?.copy(cores[k]); baseClima.sol = iSol; baseClima.fog.copy(fog); }
+  scene.environmentRotation.y = THREE.MathUtils.degToRad(196) + (Math.atan2(SOL_DIR.x, SOL_DIR.z) - ANG_SOL0);
+  if (modelo) ajustaSombraAoPatio();
+  marcaSombra(3); taaReinicia();
+  renderPainelSol();
+}
+function salvaSol() { localStorageSeguro('solSE69', JSON.stringify(SOLCFG)); }
+function renderPainelSol() {
+  const p = $('painelSol'); if (!p || p.classList.contains('oculto') || !infoSol) return;
+  const hh = Math.floor(SOLCFG.hora), mm = String(Math.round((SOLCFG.hora - hh) * 60)).padStart(2, '0');
+  p.querySelector('.hora').textContent = `${String(hh).padStart(2, '0')}:${mm}`;
+  p.querySelector('.inf').innerHTML = `Sol: elevação <b>${fmt(infoSol.alt, 0)}°</b>${infoSol.alt < 2.5 ? ' (abaixo do horizonte – crepúsculo)' : ''} · azimute <b>${fmt(infoSol.az, 0)}° (${rumo(infoSol.az)})</b><br><small>Cerro Largo (−28,15 / −54,72) · horário de Brasília · norte pela amarração UTM do projeto</small>`;
+  p.querySelector('[data-s=data]').value = SOLCFG.data; p.querySelector('[data-s=hora]').value = SOLCFG.hora; p.querySelector('[data-s=nuvens]').value = SOLCFG.nuvens;
+}
+$('painelSol').addEventListener('input', (ev) => {
+  const k = ev.target.dataset.s; if (!k) return;
+  if (k === 'data') { if (!ev.target.value) return; SOLCFG.data = ev.target.value; }
+  else SOLCFG[k] = Number(ev.target.value);
+  salvaSol(); aplicaSol();
+});
+$('painelSol').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  if (b.classList.contains('fechar')) { $('painelSol').classList.add('oculto'); $('btSol').classList.remove('ativo'); return; }
+  const agora = new Date(Date.now() + FUSO_SE * 3600000);
+  if (b.dataset.p === 'agora') { SOLCFG.data = agora.toISOString().slice(0, 10); SOLCFG.hora = agora.getUTCHours() + Math.round(agora.getUTCMinutes() / 15) / 4; }
+  else if (b.dataset.p) SOLCFG.hora = Number(b.dataset.p);
+  salvaSol(); aplicaSol();
+});
+$('btSol').addEventListener('click', () => { const on = !$('painelSol').classList.toggle('oculto'); $('btSol').classList.toggle('ativo', on); renderPainelSol(); });
+tornaMovel($('painelSol'), $('painelSol').querySelector('header'));
+
+// ---------------------------------------------------------------- 2) antisserrilhado temporal (TAA) com a câmera parada
+// Cabos, concertinas e telas finas "cintilam" com a câmera parada. Com a câmera imóvel, cada quadro é desenhado com um
+// deslocamento subpixel diferente (sequência de Halton) e somado ao histórico → bordas lisas como numa foto.
+// Ao mover a câmera o histórico é zerado (sem rastro); objetos animados usam peso maior (sem fantasma).
+class PassTAA extends Pass {
+  constructor() {
+    super();
+    const op = { type: THREE.HalfFloatType, depthBuffer: false };
+    this.hist = [new THREE.WebGLRenderTarget(1, 1, op), new THREE.WebGLRenderTarget(1, 1, op)];
+    this.n = 0; this.alfaMin = 0.1;
+    this.mat = new THREE.ShaderMaterial({ uniforms: { tAtual: { value: null }, tHist: { value: null }, peso: { value: 1 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `uniform sampler2D tAtual, tHist; uniform float peso; varying vec2 vUv;
+        bool ok(vec3 v){ return v.r == v.r && v.g == v.g && v.b == v.b && abs(v.r) < 6e4 && abs(v.g) < 6e4 && abs(v.b) < 6e4; }
+        void main(){ vec4 a = texture2D(tAtual, vUv), h = texture2D(tHist, vUv);
+          if (!ok(a.rgb)) a = vec4(0.0, 0.0, 0.0, 1.0); a.rgb = min(a.rgb, vec3(12.0)); if (!ok(h.rgb)) h = a;
+          gl_FragColor = mix(h, a, peso); }`, depthTest: false, depthWrite: false });
+    this.copia = new THREE.ShaderMaterial({ uniforms: { t: { value: null } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: 'uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = texture2D(t, vUv); }', depthTest: false, depthWrite: false });
+    this.fsq = new FullScreenQuad(this.mat); this.fsqC = new FullScreenQuad(this.copia);
+  }
+  setSize(w, h) { this.hist.forEach((r) => r.setSize(w, h)); this.n = 0; }
+  render(renderer, writeBuffer, readBuffer) {
+    this.mat.uniforms.tAtual.value = readBuffer.texture; this.mat.uniforms.tHist.value = this.hist[0].texture;
+    this.mat.uniforms.peso.value = this.n === 0 ? 1 : Math.max(1 / (this.n + 1), this.alfaMin);
+    renderer.setRenderTarget(this.hist[1]); this.fsq.render(renderer);
+    this.hist.reverse(); this.n++;
+    this.copia.uniforms.t.value = this.hist[0].texture;
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer); this.fsqC.render(renderer);
+  }
+}
+const passTAA = new PassTAA();
+composer.insertPass(passTAA, composer.passes.indexOf(gtao) + 1);
+const HALTON = Array.from({ length: 16 }, (_, i) => { const h = (b, n) => { let f = 1, r = 0; while (n > 0) { f /= b; r += f * (n % b); n = Math.floor(n / b); } return r; }; return [h(2, i + 1) - 0.5, h(3, i + 1) - 0.5]; });
+const camAnt = { m: new THREE.Matrix4(), p: new THREE.Matrix4() };
+let taaQuadro = 0;
+function taaReinicia() { passTAA.n = 0; }
+function taaAntes() {                     // chamado antes de desenhar: decide o jitter e se o histórico vale
+  passTAA.enabled = !!(Q.composer && Q.taa) && !termo;
+  if (!passTAA.enabled) return false;
+  camera.updateMatrixWorld();
+  const mudou = !camAnt.m.equals(camera.matrixWorld) || !camAnt.p.equals(camera.projectionMatrix) || emCena || algoSeMove() || modo === 'caminhada' && walk.isLocked;
+  camAnt.m.copy(camera.matrixWorld); camAnt.p.copy(camera.projectionMatrix);
+  if (mudou) { passTAA.n = 0; return false; }
+  const animado = clima.i > 0.5 || grupoArcos.children.some((o) => o.visible) || flashTrip.t > 0;
+  passTAA.alfaMin = animado ? 0.5 : 0.1;
+  const tam = renderer.getDrawingBufferSize(_v2TAA), [jx, jy] = HALTON[taaQuadro++ % HALTON.length];
+  camera.setViewOffset(tam.x, tam.y, jx, jy, tam.x, tam.y);
+  return true;
+}
+const _v2TAA = new THREE.Vector2();
+function taaDepois(jit) { if (jit) { camera.clearViewOffset(); camAnt.p.copy(camera.projectionMatrix); } }
+
+// ---------------------------------------------------------------- 3) oclusão ambiente do pátio pré-calculada (luz "assada")
+// Um "trabalhador" (thread separada) lança raios a partir do chão do pátio (grade de 20 cm) e mede quanto do céu cada ponto
+// enxerga: escurece o pé das estruturas, bases, canaletas, muros e o chão sob os equipamentos – sombra de contato suave,
+// sem custo durante o uso (vira uma textura). Fica guardado no computador; só recalcula se o modelo mudar.
+const U_AO = { aoPatio: { value: null }, aoMin: { value: new THREE.Vector2() }, aoTam: { value: new THREE.Vector2(1, 1) }, aoForca: { value: 0 } };
+const CODIGO_TRABALHADOR_AO = `
+self.onmessage = (ev) => {
+  const { tris, box, nx, nz, nR, maxD, yTop } = ev.data, T = tris.length / 9;
+  // ---- BVH simples (divisão pela mediana do eixo mais longo, folhas de até 4 triângulos)
+  const cx = new Float32Array(T), cy = new Float32Array(T), cz = new Float32Array(T), idx = new Uint32Array(T);
+  for (let t = 0; t < T; t++) { const o = t * 9; cx[t] = (tris[o] + tris[o + 3] + tris[o + 6]) / 3; cy[t] = (tris[o + 1] + tris[o + 4] + tris[o + 7]) / 3; cz[t] = (tris[o + 2] + tris[o + 5] + tris[o + 8]) / 3; idx[t] = t; }
+  const nMax = 2 * T + 1, bmin = new Float32Array(nMax * 3), bmax = new Float32Array(nMax * 3), esq = new Int32Array(nMax), ini = new Int32Array(nMax), qtd = new Int32Array(nMax);
+  let nN = 0; const pilha = [[0, T, nN++]];
+  while (pilha.length) {
+    const [a, b, n] = pilha.pop(); let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+    for (let i = a; i < b; i++) { const o = idx[i] * 9; for (let k = 0; k < 9; k += 3) { const x = tris[o + k], y = tris[o + k + 1], z = tris[o + k + 2];
+      if (x < x0) x0 = x; if (y < y0) y0 = y; if (z < z0) z0 = z; if (x > x1) x1 = x; if (y > y1) y1 = y; if (z > z1) z1 = z; } }
+    bmin[n * 3] = x0; bmin[n * 3 + 1] = y0; bmin[n * 3 + 2] = z0; bmax[n * 3] = x1; bmax[n * 3 + 1] = y1; bmax[n * 3 + 2] = z1;
+    if (b - a <= 4) { esq[n] = -1; ini[n] = a; qtd[n] = b - a; continue; }
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, C = dx >= dy && dx >= dz ? cx : dy >= dz ? cy : cz;
+    const m = (a + b) >> 1; let lo = a, hi = b - 1;                       // quickselect da mediana
+    while (lo < hi) { const pv = C[idx[(lo + hi) >> 1]]; let i = lo, j = hi;
+      while (i <= j) { while (C[idx[i]] < pv) i++; while (C[idx[j]] > pv) j--; if (i <= j) { const t = idx[i]; idx[i] = idx[j]; idx[j] = t; i++; j--; } }
+      if (m <= j) hi = j; else if (m >= i) lo = i; else break; }
+    const l = nN++, r = nN++; esq[n] = l; pilha.push([a, m, l], [m, b, r]);
+  }
+  const pil = new Int32Array(128);
+  function raio(ox, oy, oz, dx, dy, dz, tMax, normal) {
+    const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz; let melhor = tMax, achou = -1, sp = 0; pil[sp++] = 0;
+    while (sp) { const n = pil[--sp], o3 = n * 3;
+      let t1 = (bmin[o3] - ox) * ix, t2 = (bmax[o3] - ox) * ix, tn = Math.min(t1, t2), tf = Math.max(t1, t2);
+      t1 = (bmin[o3 + 1] - oy) * iy; t2 = (bmax[o3 + 1] - oy) * iy; tn = Math.max(tn, Math.min(t1, t2)); tf = Math.min(tf, Math.max(t1, t2));
+      t1 = (bmin[o3 + 2] - oz) * iz; t2 = (bmax[o3 + 2] - oz) * iz; tn = Math.max(tn, Math.min(t1, t2)); tf = Math.min(tf, Math.max(t1, t2));
+      if (tf < Math.max(tn, 0) || tn > melhor) continue;
+      if (esq[n] < 0) { for (let i = ini[n], e = ini[n] + qtd[n]; i < e; i++) { const t = idx[i], o = t * 9;
+          const e1x = tris[o + 3] - tris[o], e1y = tris[o + 4] - tris[o + 1], e1z = tris[o + 5] - tris[o + 2], e2x = tris[o + 6] - tris[o], e2y = tris[o + 7] - tris[o + 1], e2z = tris[o + 8] - tris[o + 2];
+          const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x, det = e1x * px + e1y * py + e1z * pz;
+          if (det > -1e-9 && det < 1e-9) continue; const inv = 1 / det, sx = ox - tris[o], sy = oy - tris[o + 1], sz = oz - tris[o + 2];
+          const u = (sx * px + sy * py + sz * pz) * inv; if (u < 0 || u > 1) continue;
+          const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x, v = (dx * qx + dy * qy + dz * qz) * inv; if (v < 0 || u + v > 1) continue;
+          const tt = (e2x * qx + e2y * qy + e2z * qz) * inv; if (tt > 1e-4 && tt < melhor) { melhor = tt; achou = t;
+            if (normal) { normal[0] = e1y * e2z - e1z * e2y; normal[1] = e1z * e2x - e1x * e2z; normal[2] = e1x * e2y - e1y * e2x; } } } }
+      else { pil[sp++] = esq[n]; pil[sp++] = esq[n] + 1; } }
+    return achou >= 0 ? melhor : -1;
+  }
+  // direções do hemisfério (cosseno), espiral de Fibonacci
+  const dirs = []; for (let i = 0; i < nR; i++) { const s = (i + 0.5) / nR, r = Math.sqrt(s), f = i * 2.399963; dirs.push([r * Math.cos(f), Math.sqrt(1 - s), r * Math.sin(f)]); }
+  const ao = new Float32Array(nx * nz), nrm = [0, 0, 0], sx = (box.x1 - box.x0) / nx, sz = (box.z1 - box.z0) / nz;
+  let t0 = Date.now();
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const x = box.x0 + (i + 0.5) * sx, z = box.z0 + (j + 0.5) * sz, d = raio(x, yTop, z, 1e-9, -1, 1e-9, 1e4, nrm);
+      if (d < 0) { ao[j * nx + i] = 1; continue; }
+      let nxx = nrm[0], nyy = nrm[1], nzz = nrm[2]; const L = Math.hypot(nxx, nyy, nzz) || 1; nxx /= L; nyy /= L; nzz /= L; if (nyy < 0) { nxx = -nxx; nyy = -nyy; nzz = -nzz; }
+      const py = yTop - d; const ox = x + nxx * 0.03, oy = py + nyy * 0.03, oz = z + nzz * 0.03;
+      // base ortonormal em torno da normal, girada por texel (ruído azul simples) para não formar faixas
+      const rot = ((i * 0.7548776662 + j * 0.56984029) % 1) * 6.2831853, cr = Math.cos(rot), sr = Math.sin(rot);
+      let tx = Math.abs(nyy) < 0.99 ? -nzz : 1, ty = 0, tz = Math.abs(nyy) < 0.99 ? nxx : 0; const lt = Math.hypot(tx, tz) || 1; tx /= lt; tz /= lt;
+      const bx = nyy * tz - nzz * ty, by = nzz * tx - nxx * tz, bz = nxx * ty - nyy * tx;
+      let occ = 0;
+      for (const [a0, up, c0] of dirs) { const a = a0 * cr - c0 * sr, c = a0 * sr + c0 * cr;
+        const dx = tx * a + bx * c + nxx * up, dy = ty * a + by * c + nyy * up, dz = tz * a + bz * c + nzz * up;
+        const t = raio(ox, oy, oz, dx || 1e-9, dy || 1e-9, dz || 1e-9, maxD, null); if (t >= 0) occ += 1 - t / maxD; }
+      ao[j * nx + i] = 1 - occ / nR;
+    }
+    if (Date.now() - t0 > 250) { t0 = Date.now(); self.postMessage({ prog: (j + 1) / nz }); }
+  }
+  // suavização 3×3 e quantização
+  const out = new Uint8Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { let s = 0, w = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue; const k = a === 0 && b === 0 ? 2 : 1; s += ao[jj * nx + ii] * k; w += k; }
+    out[j * nx + i] = Math.round(Math.min(1, Math.max(0, s / w)) * 255); }
+  self.postMessage({ fim: true, out }, [out.buffer]);
+};`;
+const TEXEL_AO = 0.2;
+let trabalhadorAO = null, caixaAO = null;
+function materiaisChaoAO() { const l = new Set(); for (const o of chao) for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m?.isMeshStandardMaterial) l.add(m); return [...l]; }
+function injetaAO(m) {
+  if (m.userData.aoPatio) return; m.userData.aoPatio = true;
+  const ant = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    ant?.call(m, sh, r);
+    Object.assign(sh.uniforms, U_AO);
+    sh.vertexShader = 'varying vec3 vPosAO; varying vec3 vNorAO;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+      vPosAO = (modelMatrix * vec4(transformed, 1.0)).xyz; vNorAO = normalize(mat3(modelMatrix) * objectNormal);`);
+    sh.fragmentShader = 'uniform sampler2D aoPatio; uniform vec2 aoMin, aoTam; uniform float aoForca; varying vec3 vPosAO; varying vec3 vNorAO;\n' +
+      sh.fragmentShader.replace('#include <aomap_fragment>', `#include <aomap_fragment>
+      { vec2 uvA = (vPosAO.xz - aoMin) / aoTam;
+        if (aoForca > 0.0 && uvA.x > 0.0 && uvA.y > 0.0 && uvA.x < 1.0 && uvA.y < 1.0) {
+          float aoP = pow(texture2D(aoPatio, uvA).r, 1.8);
+          float k = smoothstep(0.55, 0.9, normalize(vNorAO).y) * aoForca, f = mix(1.0, aoP, k);
+          reflectedLight.indirectDiffuse *= f; reflectedLight.indirectSpecular *= f;
+          reflectedLight.directDiffuse *= mix(1.0, f, 0.4); } }`);
+  };
+  const chaveAnt = m.customProgramCacheKey?.bind(m);
+  m.customProgramCacheKey = () => (chaveAnt ? chaveAnt() : '') + '|aoPatio';
+  m.needsUpdate = true;
+}
+function chaveCacheAO(nTri) { return `aoSE69:${pecas.length}:${nTri}:${caixaAO.x0.toFixed(1)}:${caixaAO.z0.toFixed(1)}:${caixaAO.x1.toFixed(1)}:${caixaAO.z1.toFixed(1)}`; }
+function aplicaTexturaAO(bytes, nx, nz) {
+  const t = new THREE.DataTexture(bytes, nx, nz, THREE.RedFormat, THREE.UnsignedByteType);
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true;
+  U_AO.aoPatio.value?.dispose?.(); U_AO.aoPatio.value = t;
+  U_AO.aoMin.value.set(caixaAO.x0, caixaAO.z0); U_AO.aoTam.value.set(caixaAO.x1 - caixaAO.x0, caixaAO.z1 - caixaAO.z0);
+  const t0 = performance.now(); const f = () => { const s = Math.min(1, (performance.now() - t0) / 1500); U_AO.aoForca.value = s; taaReinicia(); if (s < 1) requestAnimationFrame(f); }; f();
+}
+function preparaOclusaoPatio() {
+  if (!modelo || origemCarga.startsWith('cena')) return;
+  trabalhadorAO?.terminate(); trabalhadorAO = null; U_AO.aoForca.value = 0;
+  // área: o pátio (mesma caixa da sombra) + 6 m de margem
+  const cx = new THREE.Box3(), b = new THREE.Box3();
+  for (const o of objetos) { if (!o.isMesh || chao.includes(o)) continue; if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld); if (b.isEmpty() || b.getSize(_vQ).length() > raio * 1.2) continue; cx.union(b); }
+  if (cx.isEmpty()) return;
+  cx.expandByVector(_vQ.set(6, 0, 6));
+  caixaAO = { x0: cx.min.x, z0: cx.min.z, x1: cx.max.x, z1: cx.max.z };
+  const nx = Math.min(1024, Math.ceil((caixaAO.x1 - caixaAO.x0) / TEXEL_AO)), nz = Math.min(1024, Math.ceil((caixaAO.z1 - caixaAO.z0) / TEXEL_AO));
+  materiaisChaoAO().forEach(injetaAO);
+  // triângulos em coordenadas do mundo, só os que estão na área (+4 m)
+  const lim = new THREE.Box3(new THREE.Vector3(caixaAO.x0 - 4, -1e4, caixaAO.z0 - 4), new THREE.Vector3(caixaAO.x1 + 4, 1e4, caixaAO.z1 + 4));
+  const partes = []; let nTri = 0;
+  for (const o of objetos) {
+    if (!o.isMesh || o.userData.animado) continue;
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material; if (mat?.transparent && mat.opacity < 0.6) continue;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld); if (!b.intersectsBox(lim)) continue;
+    const pos = o.geometry.attributes.position, ix = o.geometry.index, n = ix ? ix.count : pos.count, arr = new Float32Array(n * 3);
+    for (let k = 0; k < n; k++) { _v.fromBufferAttribute(pos, ix ? ix.getX(k) : k).applyMatrix4(o.matrixWorld); arr[k * 3] = _v.x; arr[k * 3 + 1] = _v.y; arr[k * 3 + 2] = _v.z; }
+    partes.push(arr); nTri += n / 3;
+  }
+  const chave = chaveCacheAO(nTri), salvo = localStorageSeguro(chave);
+  if (salvo) { try { const bin = atob(salvo), bytes = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    if (bytes.length === nx * nz) { aplicaTexturaAO(bytes, nx, nz); console.info('oclusão do pátio: do cache'); return; } } catch {} }
+  const tris = new Float32Array(nTri * 9); let off = 0; for (const p of partes) { tris.set(p, off); off += p.length; }
+  const url = URL.createObjectURL(new Blob([CODIGO_TRABALHADOR_AO], { type: 'text/javascript' }));
+  trabalhadorAO = new Worker(url); URL.revokeObjectURL(url);
+  const t0 = performance.now();
+  status(`Calculando a luz do pátio (1ª vez, em segundo plano)… 0%`);
+  trabalhadorAO.onmessage = (ev) => {
+    if (ev.data.prog != null) { status(`Calculando a luz do pátio (1ª vez, em segundo plano)… ${Math.round(ev.data.prog * 100)}%`); return; }
+    if (!ev.data.fim) return;
+    const bytes = ev.data.out; aplicaTexturaAO(bytes, nx, nz); trabalhadorAO.terminate(); trabalhadorAO = null;
+    console.info(`oclusão do pátio: ${nx}×${nz}, ${nTri} triângulos, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    status(`${pecas.length} peças · ${origemCarga}`);
+    try { let s = ''; for (let k = 0; k < bytes.length; k += 8192) s += String.fromCharCode.apply(null, bytes.subarray(k, k + 8192));
+      for (let k = 0; k < localStorage.length; k++) { const kk = localStorage.key(k); if (kk?.startsWith('aoSE69:') && kk !== chave) localStorage.removeItem(kk); }
+      localStorageSeguro(chave, btoa(s)); } catch {}
+  };
+  trabalhadorAO.onerror = (e) => { console.warn('oclusão do pátio falhou', e.message); status(`${pecas.length} peças · ${origemCarga}`); };
+  trabalhadorAO.postMessage({ tris, box: caixaAO, nx, nz, nR: 14, maxD: 3.5, yTop: cx.max.y + 2 }, [tris.buffer]);
+}
+
+// ---------------------------------------------------------------- 4) placas de identificação operativa nos equipamentos
+// Plaqueta 30 × 18 cm com o número operativo (unifilar CLA-EL-086), presa na face da estrutura de suporte a ~1,8 m.
+// Cor adotada: fundo amarelo e números pretos (confirmar o padrão da RGE).
+const grupoPlacas = new THREE.Group(); grupoPlacas.name = 'Placas operativas'; scene.add(grupoPlacas);
+function texPlacaOp(txt, sub) {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 192; const g = c.getContext('2d');
+  g.fillStyle = '#f2c200'; g.fillRect(0, 0, 320, 192); g.lineWidth = 12; g.strokeStyle = '#111'; g.strokeRect(10, 10, 300, 172);
+  g.fillStyle = '#111'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let fs = 92; g.font = `900 ${fs}px Arial`; while (g.measureText(txt).width > 270 && fs > 40) { fs -= 4; g.font = `900 ${fs}px Arial`; }
+  g.fillText(txt, 160, sub ? 84 : 98);
+  if (sub) { g.font = '700 26px Arial'; g.fillText(sub, 160, 152); }
+  for (const [x, y] of [[26, 26], [294, 26], [26, 166], [294, 166]]) { g.beginPath(); g.arc(x, y, 6, 0, 7); g.fillStyle = '#6b6b6b'; g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+const matPlacaLado = new THREE.MeshStandardMaterial({ color: 0x8a8f94, roughness: 0.5, metalness: 0.6 });
+const rayPlaca = new THREE.Raycaster(); rayPlaca.layers.enableAll();
+function criaPlacasOperativas() {
+  grupoPlacas.clear();
+  if (!modelo || origemCarga.startsWith('cena')) return;
+  const alvos = [];
+  for (const e of Object.values(ELEM)) if (e.caixa) alvos.push({ id: e.id, txt: COD[e.id] || e.id, sub: COD[e.id] ? e.id : '', caixa: e.caixa });
+  for (const t of TRAFOS) { const b = new THREE.Box3(); for (const p of pecas) if (t.re.test(p.userData.info?.nome || '')) b.union(new THREE.Box3().setFromObject(p)); if (!b.isEmpty()) alvos.push({ id: t.id, txt: t.id, sub: '69/23,1 kV', caixa: b, tr: true }); }
+  const dirs = Array.from({ length: 8 }, (_, k) => new THREE.Vector3(Math.cos(k * Math.PI / 4), 0, Math.sin(k * Math.PI / 4)));
+  let n = 0;
+  for (const a of alvos) {
+    const c = a.caixa.getCenter(new THREE.Vector3()), raioH = Math.max(a.caixa.max.x - a.caixa.min.x, a.caixa.max.z - a.caixa.min.z) / 2 + 1.5;
+    const solo = pontoNoChao(c.x, c.z) ?? a.caixa.min.y;
+    const perto = objetos.filter((o) => { if (!o.isMesh) return false; const t = (Array.isArray(o.material) ? o.material[0] : o.material)?.userData?.tipo;
+      if (!['metal', 'concreto', null, undefined].includes(t) && !a.tr) return false;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); const bb = _bbP.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      return bb.max.y > solo + 1.2 && bb.min.y < solo + 2.6 && bb.distanceToPoint(c.clone().setY(solo + 1.8)) < raioH; });
+    let melhor = null;
+    for (const hAlt of a.tr ? [1.6, 2.0] : [1.8, 2.2, 1.5]) {
+      for (const d of dirs) {
+        const o = c.clone().setY(solo + hAlt).addScaledVector(d, raioH);
+        rayPlaca.set(o, d.clone().negate()); rayPlaca.far = raioH + 0.5;
+        const hit = rayPlaca.intersectObjects(perto, false)[0]; if (!hit?.face) continue;
+        const nrm = hit.face.normal.clone().transformDirection(hit.object.matrixWorld); if (Math.abs(nrm.y) > 0.3) continue;
+        nrm.y = 0; nrm.normalize(); if (nrm.dot(d) < 0.3) continue;                      // face voltada para quem vem por esse lado
+        const dc = Math.hypot(hit.point.x - c.x, hit.point.z - c.z);
+        if (!melhor || dc < melhor.dc - 0.05) melhor = { p: hit.point.clone(), nrm, dc };
+      }
+      if (melhor) break;
+    }
+    if (!melhor) continue;
+    const frente = new THREE.MeshStandardMaterial({ map: texPlacaOp(a.txt, a.sub), roughness: 0.45, metalness: 0.0 });
+    const placa = new THREE.Mesh(new THREE.BoxGeometry(a.tr ? 0.5 : 0.3, a.tr ? 0.3 : 0.18, 0.006), [matPlacaLado, matPlacaLado, matPlacaLado, matPlacaLado, frente, matPlacaLado]);
+    placa.position.copy(melhor.p).addScaledVector(melhor.nrm, 0.006);
+    placa.lookAt(placa.position.clone().add(melhor.nrm));
+    placa.receiveShadow = true; placa.castShadow = false; placa.raycast = () => {}; placa.name = `Placa ${a.txt}`;
+    grupoPlacas.add(placa); n++;
+  }
+  console.info(`placas operativas: ${n} de ${alvos.length}`);
+}
+const _bbP = new THREE.Box3();
+function preparaRealismo() { aplicaSol(); criaPlacasOperativas(); setTimeout(preparaOclusaoPatio, 1500); }
+
+aplicaSol();
 window.__se = { OP, posicionaOperadorInicial, testePedestre(x, y, z, ry) { modo = 'caminhada'; orbit.enabled = false; atualizaUIModo(); camera.position.set(x, y + OLHO, z); camera.lookAt(x + Math.sin(ry) * 4, y + 1.45, z + Math.cos(ry) * 4); }, iniciaManobraCampo, takeOrdemManobra, alertaSeguranca, equipamentoPerto, aplicaQualidade, get Q() { return Q; }, get qualId() { return qualId; }, GPU, get escalaDin() { return escalaDin; }, marcaSombra, teste(d) { DUR_CHAVE = d; DUR_TERRA = d; }, avancaChuva(n) { for (let i = 0; i < n; i++) { simulaDrenagem(0.05); clima.molhado = Math.min(1, clima.molhado); } atualizaEtiquetasBacia(); }, defineChuva, alternaRaioX, clima, BACIAS, CANAIS, get saoOleo() { return saoOleo; }, iniciaSimulador, alternaNoite, get modeloPronto() { return modeloPronto; }, alternaZonas, isolaArea, proximidade, testeAndar(dt, k) { teclas[k] = true; atualizaCaminhada(dt); teclas[k] = false; }, get pos() { return camera.position.toArray(); }, iniciaCenario, disparaTrip, alvoFalha, reconheceAlarme, alternaTermo, tele, get cenario() { return [cenarioAtivo?.id, passoAtual]; }, resetEstado, renderer, scene, orbit, get camera() { return camera; }, get chaves() { return chaves; }, aplicaLeve, ELEM, operar, valida,
   get topo() { return TOPO; }, selecionaVao, get eventos() { return eventos; }, nomeNo, get condutores() { return condutores; }, get disjuntores() { return disjuntores; },
-  iniciaMissao, finalizaMissao, MISSOES_BASE, todasMissoes, get MIS() { return MIS; }, get ED() { return ED; }, validaMissao, historico, missaoManobra };
+  iniciaMissao, finalizaMissao, MISSOES_BASE, todasMissoes, get MIS() { return MIS; }, get ED() { return ED; }, validaMissao, historico, missaoManobra, THREE, get pecas() { return pecas; }, aplicaSol, SOLCFG, posicaoSolar, passTAA, U_AO, grupoPlacas, preparaOclusaoPatio, get infoSol() { return infoSol; }, get chao() { return chao; }, get objetos() { return objetos; }, pontoNoChao };
 
 
 // ---------------------------------------------------------------- hot-reload do modelo
@@ -4070,7 +4425,8 @@ function laco() {
   animaChaves(dt); animaDisjuntores(dt); cullEtiquetas(); animaEtapa2(dt); animaEtapa6(dt); animaEtapa8(dt); animaEtapa9(dt); animaMenu(dt); contaFps(dt);
   if (modo === 'caminhada') { if (walk.isLocked && !emCena) atualizaCaminhada(dt); } else if (!emCena) orbit.update();   // durante o take a câmera é da cena
   atualizaSombra();
-  if (!Q.composer) renderer.render(scene, camera); else composer.render();
+  sky.material.uniforms.tempoC.value += dt;
+  if (!Q.composer) renderer.render(scene, camera); else { const jit = taaAntes(); composer.render(); taaDepois(jit); }
   css2d.render(scene, camera);
 }
 renderer.setAnimationLoop(laco);
